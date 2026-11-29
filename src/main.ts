@@ -13,6 +13,7 @@ import {
 } from "./sim";
 import { generateWorld } from "./worlds";
 import { createRenderer, worldSizeFor, type Renderer } from "./render";
+import { createMusic, type Music, type MusicStatus } from "./music";
 
 /** Aim for roughly this many cells across the short edge of the screen. */
 const TARGET_CELLS_ACROSS = 100;
@@ -52,6 +53,17 @@ const titleEl = document.querySelector<HTMLDivElement>("#title")!;
 const ringEl = document.querySelector<HTMLDivElement>("#ring")!;
 const currentDotEl = document.querySelector<HTMLElement>("#current .dot")!;
 const currentNameEl = document.querySelector<HTMLSpanElement>("#currentName")!;
+
+const optionsBtn = document.querySelector<HTMLButtonElement>("#optionsBtn")!;
+const optionsEl = document.querySelector<HTMLDivElement>("#options")!;
+const optionsCloseEl = document.querySelector<HTMLButtonElement>("#optionsClose")!;
+const volumeEl = document.querySelector<HTMLInputElement>("#volume")!;
+const volumeValEl = document.querySelector<HTMLSpanElement>("#volumeVal")!;
+const muteEl = document.querySelector<HTMLButtonElement>("#muteBtn")!;
+const trackNameEl = document.querySelector<HTMLSpanElement>("#trackName")!;
+const nextTrackEl = document.querySelector<HTMLButtonElement>("#nextTrack")!;
+
+const music: Music = createMusic();
 
 let selected: MaterialName = "Sand";
 let activeCat: Category = MATERIALS[selected].cat;
@@ -259,6 +271,12 @@ function hideRing(): void {
 }
 
 canvas.addEventListener("pointerdown", (e) => {
+  // The options sheet floats over the sandbox; the tap that dismisses it
+  // should not also drop a blob of material where the user aimed.
+  if (!optionsEl.hidden) {
+    setOptionsOpen(false);
+    return;
+  }
   e.preventDefault();
   painting = true;
   lastPoint = null;
@@ -323,6 +341,62 @@ clearEl.addEventListener("click", () => {
   clearWorld(world);
   hintEl.classList.remove("gone");
 });
+
+// ---------------------------------------------------------------- music
+
+/** Reflect the player's state back into the options panel. */
+function renderMusic(status: MusicStatus): void {
+  const percent = Math.round(status.volume * 100);
+  volumeEl.value = String(percent);
+  volumeValEl.textContent = status.muted ? "Muted" : `${percent}%`;
+  muteEl.setAttribute("aria-pressed", status.muted ? "true" : "false");
+  muteEl.textContent = status.muted ? "Unmute" : "Mute";
+  trackNameEl.textContent = status.title ?? "Not started";
+}
+
+music.subscribe(renderMusic);
+renderMusic(music.status());
+
+function setOptionsOpen(open: boolean): void {
+  optionsEl.hidden = !open;
+  optionsBtn.setAttribute("aria-expanded", open ? "true" : "false");
+}
+
+optionsBtn.addEventListener("click", () => {
+  setOptionsOpen(optionsEl.hidden);
+});
+
+optionsCloseEl.addEventListener("click", () => {
+  setOptionsOpen(false);
+});
+
+// Tapping the dark page behind the sheet closes it, the way a phone menu does.
+document.addEventListener("pointerdown", (e) => {
+  if (optionsEl.hidden) return;
+  const target = e.target as Node;
+  if (optionsEl.contains(target) || optionsBtn.contains(target)) return;
+  setOptionsOpen(false);
+});
+
+volumeEl.addEventListener("input", () => {
+  music.setVolume(Number(volumeEl.value) / 100);
+});
+
+muteEl.addEventListener("click", () => {
+  music.toggleMute();
+});
+
+nextTrackEl.addEventListener("click", () => {
+  // Starting counts as "next" the first time, since it picks its own track.
+  if (music.status().started) music.next();
+  else music.start();
+});
+
+// Browsers block audio until the page has been touched, so the first real
+// gesture starts the music. The same gesture dismisses the title card.
+for (const type of ["pointerdown", "keydown"] as const) {
+  window.addEventListener(type, () => music.start(), { once: true, passive: true });
+}
 
 // ---------------------------------------------------------------- loop
 
@@ -396,6 +470,9 @@ declare global {
       paused: () => boolean;
       brush: (n: number) => void;
       paintAt: (x: number, y: number) => void;
+      music: () => MusicStatus;
+      musicOrder: () => string[];
+      optionsOpen: () => boolean;
     };
   }
 }
@@ -418,4 +495,7 @@ window.__particle = {
     paint(world, x, y, brush, erasing ? null : selected);
     renderer.draw(world);
   },
+  music: () => music.status(),
+  musicOrder: () => music.order(),
+  optionsOpen: () => !optionsEl.hidden,
 };

@@ -17,7 +17,7 @@ CAT_COL = {"structure":(108,170,255), "granular":(232,192,92),
 def m(cat, col, state, dens=1.0, heat=0, melt=99, ignite=0, chill=0,
       fuel=0, explode=False, conduct=False, inert=False, soluble=False,
       absorb=False, acidic=False, acidvuln=0, freezable=False, shatter=False,
-      cool=0, coolto=None, mob=1.0, spread=0, drift=0.3, rise=1):
+      cool=0, coolto=None, mob=1.0, spread=0, drift=0.3, rise=1, cling=False):
     """One material and how it disperses.
 
     Dispersion is per-material, not per-state, because the way a heap of gold
@@ -34,13 +34,16 @@ def m(cat, col, state, dens=1.0, heat=0, melt=99, ignite=0, chill=0,
               faster: hydrogen and steam outpace a toxic gas haze.
       cool    hot materials: ticks of heat before it sets into `coolto`. A hot
               cell that melts or burns something spends heat faster.
+      cling   fire/energy: it stays on the nearest cell it can consume instead
+              of floating away from its fuel. Without this a flame climbs a
+              cell every tick and leaves a burning log untouched.
     """
     return dict(cat=cat, col=col, state=state, dens=dens, heat=heat, melt=melt,
                 ignite=ignite, chill=chill, fuel=fuel, explode=explode,
                 conduct=conduct, inert=inert, soluble=soluble, absorb=absorb,
                 acidic=acidic, acidvuln=acidvuln, freezable=freezable,
                 shatter=shatter, cool=cool, coolto=coolto,
-                mob=mob, spread=spread, drift=drift, rise=rise)
+                mob=mob, spread=spread, drift=drift, rise=rise, cling=cling)
 
 M = {}
 # ---- structure
@@ -87,8 +90,8 @@ M["Lightning"]= m("gas",(255,224,102),"energy", 0.0, heat=2, ignite=2, rise=0, d
 M["Plasma"]   = m("gas",(255,79,216),"energy", 0.0, heat=3, ignite=3, rise=2, drift=0.1)
 M["Toxic Gas"]= m("gas",(154,205,50),"gas", 0.4, acidic=True, rise=1, drift=0.55)
 # ---- fire & energy
-M["Fire"]     = m("fire",(255,138,0),"energy", 0.0, heat=1, ignite=2, rise=1, drift=0.5)
-M["Spark"]    = m("fire",(255,225,77),"energy", 0.0, heat=1, ignite=2, rise=1, drift=0.2)
+M["Fire"]     = m("fire",(255,138,0),"energy", 0.0, heat=1, ignite=2, rise=1, drift=0.5, cling=True)
+M["Spark"]    = m("fire",(255,225,77),"energy", 0.0, heat=1, ignite=2, rise=1, drift=0.2, cling=True)
 M["Molten Metal"]=m("fire",(255,154,60),"liquid", 7.0, heat=2, ignite=2, conduct=True,
                    spread=1, cool=900, coolto="Metal")
 M["Phosphor"] = m("fire",(182,255,92),"powder", 1.8, heat=1, ignite=1, fuel=2, mob=0.9)

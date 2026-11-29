@@ -7,7 +7,7 @@
 // line up with the rule's own order. null means the cell empties.
 // Probabilities come from the world's seeded random source, so runs stay
 // deterministic.
-import { MATERIALS, type MaterialName, type ReactionSymbol } from "./materials";
+import { MATERIALS, type MaterialName, type MaterialProps, type ReactionSymbol } from "./materials";
 
 export type CellResult = MaterialName | null;
 
@@ -575,6 +575,22 @@ const BURNS_TO_FIRE = new Set<MaterialName>([
   "Wax", "Rubber", "Hydrogen", "Sponge", "Bomb",
 ]);
 
+/** Burning cells; a flame lights its neighbour and stays alight itself. */
+const FLAMES = new Set<MaterialName>(["Fire", "Spark"]);
+
+/** Hot bodies that set fire to what they touch but remain what they are. */
+const HEAT_SOURCES = new Set<MaterialName>(["Lava", "Molten Metal"]);
+
+/**
+ * Chance per tick that a flame lights the fuel next to it, which is how fast
+ * the burn front moves. Fuel with more `fuel` catches faster: oil and gas
+ * flash across in a tick or two, wood takes several ticks per cell, and damp
+ * sponge smoulders.
+ */
+function ignitionChance(fuel: MaterialProps): number {
+  return Math.min(0.75, 0.05 + fuel.fuel * 0.045);
+}
+
 /** Property-driven fallback for reacting pairs with no hand-written outcome. */
 function generic(
   a: MaterialName,
@@ -586,9 +602,27 @@ function generic(
   const B = MATERIALS[b];
   switch (sym) {
     case "B": {
-      // Whatever can burn becomes Fire; the other cell is the fire's fuel bed.
+      // Whatever can burn becomes Fire. A flame touching fuel stays alight and
+      // lights the fuel beside it, so a fire front walks through a log. The
+      // flame used to empty its own cell as it moved on, which punched one-cell
+      // holes in the log and left flames stranded against the gaps.
+      // How fast the front moves follows the fuel: dry spongy stuff catches at
+      // once, dense wood takes a few ticks per cell, oil and gas flash across.
       const aFuel = BURNS_TO_FIRE.has(a);
       const bFuel = BURNS_TO_FIRE.has(b);
+      const aFlame = FLAMES.has(a);
+      const bFlame = FLAMES.has(b);
+      const aHot = HEAT_SOURCES.has(a);
+      const bHot = HEAT_SOURCES.has(b);
+      // A flame or a hot body lights the fuel beside it and stays alight. It
+      // used to empty its own cell as it moved on, so a pour of lava touching
+      // wood vanished one cell at a time, and burning punched holes in a log.
+      if ((aFlame || aHot) && bFuel) {
+        return chance < ignitionChance(B) ? { a, b: "Fire" } : null;
+      }
+      if ((bFlame || bHot) && aFuel) {
+        return chance < ignitionChance(A) ? { a: "Fire", b } : null;
+      }
       if (aFuel && bFuel) return { a: "Fire", b: "Fire" };
       if (aFuel) return { a: "Fire", b: null };
       if (bFuel) return { a: null, b: "Fire" };

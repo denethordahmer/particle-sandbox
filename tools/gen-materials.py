@@ -77,7 +77,7 @@ def js(s):
     return json.dumps(s, ensure_ascii=False)
 
 # --- emit TypeScript
-BOOLS = ["explode", "conduct", "inert", "soluble", "absorb", "acidic", "freezable", "shatter"]
+BOOLS = ["explode", "conduct", "inert", "soluble", "absorb", "acidic", "freezable", "shatter", "cling"]
 NUM_DEFAULTS = {"dens": 1.0, "heat": 0, "melt": 99, "ignite": 0, "chill": 0,
                 "fuel": 0, "acidvuln": 0, "cool": 0,
                 "mob": 1.0, "spread": 0, "drift": 0.3, "rise": 1}

@@ -54,6 +54,7 @@ export interface MaterialProps {
   readonly acidic: boolean;
   readonly freezable: boolean;
   readonly shatter: boolean;
+  readonly cling: boolean;
 }
 
 // Sparse specs: omitted fields take the defaults below (the board's m() helper).
@@ -91,8 +92,8 @@ const SPECS: Record<MaterialName, MaterialSpec> = {
   "Lightning": { cat: "gas", col: [255, 224, 102], state: "energy", dens: 0.0, heat: 2, ignite: 2, drift: 1.4, rise: 0 },
   "Plasma": { cat: "gas", col: [255, 79, 216], state: "energy", dens: 0.0, heat: 3, ignite: 3, drift: 0.1, rise: 2 },
   "Toxic Gas": { cat: "gas", col: [154, 205, 50], state: "gas", dens: 0.4, drift: 0.55, acidic: true },
-  "Fire": { cat: "fire", col: [255, 138, 0], state: "energy", dens: 0.0, heat: 1, ignite: 2, drift: 0.5 },
-  "Spark": { cat: "fire", col: [255, 225, 77], state: "energy", dens: 0.0, heat: 1, ignite: 2, drift: 0.2 },
+  "Fire": { cat: "fire", col: [255, 138, 0], state: "energy", dens: 0.0, heat: 1, ignite: 2, drift: 0.5, cling: true },
+  "Spark": { cat: "fire", col: [255, 225, 77], state: "energy", dens: 0.0, heat: 1, ignite: 2, drift: 0.2, cling: true },
   "Molten Metal": { cat: "fire", col: [255, 154, 60], state: "liquid", dens: 7.0, heat: 2, ignite: 2, cool: 900, spread: 1, conduct: true, coolto: "Metal" },
   "Phosphor": { cat: "fire", col: [182, 255, 92], state: "powder", dens: 1.8, heat: 1, ignite: 1, fuel: 2, mob: 0.9 },
   "Foam": { cat: "reactive", col: [245, 245, 220], state: "powder", dens: 0.1, mob: 0.2, absorb: true },
@@ -122,6 +123,7 @@ const DEFAULTS = {
   acidic: false,
   freezable: false,
   shatter: false,
+  cling: false,
 };
 
 /** Full physical properties for every material, defaults resolved. */

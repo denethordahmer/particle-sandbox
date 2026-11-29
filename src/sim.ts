@@ -364,6 +364,22 @@ function moveBolt(w: World, x: number, y: number, drift: number): void {
   }
 }
 
+/**
+ * A flame holds its ground and burns what it touches. It used to move exactly
+ * like a gas, one cell upward every tick, so it streamed to the ceiling and
+ * barely touched its fuel. Fire now stays where it started, flickering
+ * sideways only, and the reaction turns neighbouring fuel into fresh flame, so
+ * a burn walks through a log instead of flying off it.
+ */
+function moveFlame(w: World, x: number, y: number, drift: number): void {
+  // A rare sideways flicker keeps flames alive-looking without letting them
+  // wander away from their fuel.
+  if (w.random() < drift * 0.15) {
+    const dir = w.random() < 0.5 ? 1 : -1;
+    tryMove(w, x, y, x + dir, y);
+  }
+}
+
 function moveGas(w: World, x: number, y: number, drift: number, rise: number): void {
   // Rise first so gas climbs out of liquid rather than skimming sideways.
   // `rise` is buoyancy: light gas leaps up several cells, a heavy haze crawls.
@@ -402,8 +418,10 @@ function stepMovement(w: World): void {
           moveGas(w, x, y, p.drift, Math.max(1, p.rise));
           break;
         case "energy":
-          // Lightning strikes downward and spits sideways; fire licks upward.
+          // Lightning strikes downward and spits sideways; fire holds onto its
+          // fuel; plasma licks upward like the gas it is.
           if (p.rise === 0) moveBolt(w, x, y, p.drift);
+          else if (p.cling) moveFlame(w, x, y, p.drift);
           else moveGas(w, x, y, p.drift, Math.max(1, p.rise));
           break;
         case "solid":
@@ -460,6 +478,7 @@ function decay(w: World): void {
 const NEIGHBOURS: readonly (readonly [number, number])[] = [
   [0, 1], [-1, 0], [1, 0], [0, -1],
 ];
+
 
 function applyResult(w: World, i: number, name: MaterialName | null): void {
   const id = name === null ? EMPTY : idOf(name);
