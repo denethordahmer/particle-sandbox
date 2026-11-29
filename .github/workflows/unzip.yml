@@ -131,6 +131,15 @@ jobs:
 
           echo "SRC=$SRC" >> "$GITHUB_ENV"
 
+          # The soundtrack ships as mp3 files beside index.html. A build without
+          # them still runs, just silently, so surface it rather than hide it.
+          if [ -d "$SRC/music" ]; then
+            echo "Music files in archive: $(find "$SRC/music" -maxdepth 1 -name '*.mp3' | wc -l)"
+            find "$SRC/music" -maxdepth 1 -name '*.mp3' -printf '  %f (%s bytes)\n' | sort
+          else
+            echo "::warning::No music/ folder in the archive - the site will have no soundtrack."
+          fi
+
       - name: Copy payload over the working tree
         if: steps.guard.outputs.found == 'true'
         run: |
@@ -144,6 +153,8 @@ jobs:
           #   node_modules- never ship dependencies; CI installs them itself
           #   dist        - build output, rebuilt by the deploy workflow
           #   *.zip       - stops an archive nested inside itself coming back
+          # music/ is NOT excluded. The mp3 soundtrack lives there and must
+          # land in the working tree so Pages can serve it.
           tar -C "$SRC" \
             --exclude='./.git' --exclude='./.git/*' \
             --exclude='./.github' --exclude='./.github/*' \
@@ -151,7 +162,18 @@ jobs:
             --exclude='./dist' --exclude='./dist/*' \
             --exclude='./*.zip' \
             --exclude='./__MACOSX' --exclude='./__MACOSX/*' \
+            --exclude='.DS_Store' \
             -cf - . | tar -C "$GITHUB_WORKSPACE" -xf -
+
+          # Prove the audio survived the copy rather than assuming it did.
+          if [ -d "$SRC/music" ]; then
+            LANDED=$(find "$GITHUB_WORKSPACE/music" -maxdepth 1 -name '*.mp3' | wc -l)
+            if [ "$LANDED" -eq 0 ]; then
+              echo "::error::music/ existed in the archive but no mp3 landed in the repo."
+              exit 1
+            fi
+            echo "Music copied into the repo: $LANDED files ($(du -sh "$GITHUB_WORKSPACE/music" | cut -f1))"
+          fi
 
           rm -f "$ZIP"
           git rev-parse --git-dir >/dev/null
