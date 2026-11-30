@@ -36,7 +36,7 @@ exec(compile(src[:cut], "reaction-board.py", "exec"), g)
 
 M, ORDER, E, SPECIAL = g["M"], g["ORDER"], g["E"], g["SPECIAL"]
 pair = g["pair"]
-assert len(ORDER) == 48
+assert len(ORDER) == 52
 
 # --- live explicit pairs, in first-appearance order, last write wins (dict semantics)
 seen = {}
@@ -55,9 +55,15 @@ print(f"live explicit pairs: {len(live)}  (dead entries skipped: {dead})")
 
 # --- auto Bomb-shatter rule, same order as the script
 auto = []
+# Bomb shatters anything the board marks as brittle, unless the board already
+# lists that exact pair. Checked against the board's own SPECIAL keys rather
+# than the local name list, which would miss pairs added later.
 for nm in ORDER:
-    if M[nm]["shatter"] and nm != "Bomb" and frozenset(("Bomb", nm)) not in SPECIAL:
-        auto.append(nm)
+    if not M[nm]["shatter"] or nm == "Bomb":
+        continue
+    if ("Bomb", nm) in SPECIAL or (nm, "Bomb") in SPECIAL:
+        continue
+    auto.append(nm)
 print(f"auto Bomb-shatter additions: {len(auto)} -> {auto}")
 
 # --- full board
@@ -88,7 +94,7 @@ lines.append("// Regenerate with tools/gen-materials.py; do not hand-edit the ta
 lines.append("// If game behaviour and the board disagree, the board wins.")
 lines.append("")
 lines.append("export const MATERIAL_NAMES = [")
-for k in range(0, 48, 4):
+for k in range(0, len(ORDER), 4):
     lines.append("  " + ", ".join(js(n) for n in ORDER[k:k + 4]) + ",")
 lines.append("] as const;")
 lines.append("")

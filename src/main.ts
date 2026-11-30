@@ -7,29 +7,38 @@ import {
   createWorld,
   getCell,
   paint,
+  setBack,
+  setCell,
   stepWorld,
   EMPTY,
   type World,
 } from "./sim";
+import { STAMPS, STAMP_BY_ID } from "./stamps";
+import { ITEMS, ITEM_INK } from "./art";
+import { placeItem, removeItemsAt } from "./items";
 import { generateWorld, THEMES, type WorldTheme } from "./worlds";
 import { forgetWorld, loadWorld, saveWorld } from "./save";
-import { createRenderer, worldSizeFor, type PersonView, type Renderer } from "./render";
+import { createRenderer, worldSizeFor, type PersonView, type PlacedItemView, type Renderer, type WorldSpan } from "./render";
 import { createMusic, type Music, type MusicStatus } from "./music";
 import { CLEAR, clearWeather, stepWeather, type Weather } from "./weather";
 import {
   addPerson, clearPeople, createPeople, restorePerson, stepPeople, TUNICS,
   type People,
 } from "./people";
+import { createColony, pruneClaims, think, type Colony } from "./colony";
+import { createWorker, stepWorker } from "./work";
 
 /** Aim for roughly this many cells across the short edge of the screen. */
 const TARGET_CELLS_ACROSS = 132;
+/** How many screens wide a new world is. Set in the New World sheet. */
+let worldSpan: WorldSpan = "medium";
 /** Fixed simulation rate; rendering is free to run faster or slower. */
 const TICK_MS = 1000 / 60;
 /** Never simulate more than this much catch-up in one frame. */
 const MAX_CATCHUP_MS = 200;
 
 interface Group {
-  readonly cat: Category;
+  readonly cat: Category | "items";
   readonly label: string;
 }
 
@@ -42,6 +51,7 @@ const GROUPS: readonly Group[] = [
   { cat: "fire", label: "Fire" },
   { cat: "reactive", label: "Reactive" },
   { cat: "metal", label: "Metal" },
+  { cat: "items", label: "Items" },
 ];
 
 const stage = document.querySelector<HTMLDivElement>("#stage")!;
@@ -75,7 +85,9 @@ const weatherValEl = document.querySelector<HTMLSpanElement>("#weatherVal")!;
 const music: Music = createMusic();
 
 let selected: MaterialName = "Sand";
-let activeCat: Category = MATERIALS[selected].cat;
+let activeCat: Category | "items" = MATERIALS[selected].cat;
+/** When set, a tap places this finished piece instead of pouring material. */
+let placingItem: string | null = null;
 let erasing = false;
 let paused = false;
 let brush = Number(brushEl.value);
@@ -84,6 +96,7 @@ let brush = Number(brushEl.value);
 let weatherOn = false;
 let weather: Weather = CLEAR;
 const people: People = createPeople();
+const colony: Colony = createColony();
 let placingPeople = false;
 
 let world: World = null as unknown as World;
@@ -121,7 +134,13 @@ function resizeWorld(next: { width: number; height: number }): void {
         // phone is enough) and set into stone a few seconds later.
         nextWorld.origin[di] = prev.origin[srcY * prev.width + x]!;
         nextWorld.dir[di] = prev.dir[srcY * prev.width + x]!;
+        nextWorld.back[di] = prev.back[srcY * prev.width + x]!;
       }
+    }
+    // Items are anchored by cell, so carry them up with the ground they sit on.
+    const shiftY = nextWorld.height - prev.height;
+    for (const it of prev.items) {
+      nextWorld.items.push({ id: it.id, x: it.x, y: it.y + shiftY });
     }
     // Keep the seed stream moving so a resize does not replay the same rolls.
     nextWorld.tick = prev.tick;
@@ -149,7 +168,7 @@ function layout(): void {
   const cssH = Math.max(1, Math.floor(rect.height));
   const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
   const cellPx = cellPxFor(cssW, cssH);
-  const size = worldSizeFor(cssW, cssH, cellPx);
+  const size = worldSizeFor(cssW, cssH, cellPx, worldSpan);
 
   if (!renderer) {
     renderer = createRenderer(canvas);
@@ -190,6 +209,12 @@ function buildPicker(): void {
 
   materialsEl.replaceChildren();
   const frag = document.createDocumentFragment();
+  if (activeCat === "items") {
+    buildItemChips(frag);
+    materialsEl.append(frag);
+    materialsEl.scrollLeft = 0;
+    return;
+  }
   for (const name of MATERIAL_NAMES) {
     if (MATERIALS[name].cat !== activeCat) continue;
     const chip = document.createElement("button");
@@ -214,8 +239,65 @@ function buildPicker(): void {
   materialsEl.scrollLeft = 0;
 }
 
+/** A tiny preview of an item's sprite, for its picker chip. */
+function itemThumb(id: string): HTMLCanvasElement {
+  const def = ITEMS.find((i) => i.id === id)!;
+  const c = document.createElement("canvas");
+  const scale = Math.max(1, Math.floor(18 / Math.max(def.pw, def.ph)));
+  c.width = def.pw * scale;
+  c.height = def.ph * scale;
+  c.className = "thumb";
+  const cx = c.getContext("2d")!;
+  for (let y = 0; y < def.ph; y++) {
+    const row = def.rows[y]!;
+    for (let x = 0; x < row.length; x++) {
+      const ch = row[x]!;
+      if (ch === ".") continue;
+      const col = ITEM_INK[ch];
+      if (!col) continue;
+      cx.fillStyle = col;
+      cx.fillRect(x * scale, y * scale, scale, scale);
+    }
+  }
+  return c;
+}
+
+/** The scenery catalogue, as chips with a picture of the piece. */
+function buildItemChips(frag: DocumentFragment): void {
+  for (const def of ITEMS) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "chip";
+    chip.dataset.item = def.id;
+    chip.setAttribute("role", "option");
+    chip.setAttribute("aria-selected", placingItem === def.id ? "true" : "false");
+    chip.append(itemThumb(def.id));
+    const label = document.createElement("span");
+    label.textContent = def.name;
+    chip.append(label);
+    chip.addEventListener("click", () => selectItem(def.id));
+    frag.append(chip);
+  }
+}
+
+/** Pick a finished piece; the next tap on the stage sets it down. */
+function selectItem(id: string): void {
+  placingItem = id;
+  erasing = false;
+  eraseEl.setAttribute("aria-pressed", "false");
+  placingPeople = false;
+  peopleEl.setAttribute("aria-pressed", "false");
+  const def = ITEMS.find((i) => i.id === id);
+  currentNameEl.textContent = def?.name ?? id;
+  currentDotEl.style.background = "#a87640";
+  for (const chip of materialsEl.querySelectorAll<HTMLButtonElement>(".chip")) {
+    chip.setAttribute("aria-selected", chip.dataset.item === id ? "true" : "false");
+  }
+}
+
 function setPlacingPeople(on: boolean): void {
   placingPeople = on;
+  if (on) placingItem = null;
   peopleEl.setAttribute("aria-pressed", on ? "true" : "false");
   if (on) {
     erasing = false;
@@ -231,6 +313,7 @@ function selectMaterial(name: MaterialName): void {
   erasing = false;
   eraseEl.setAttribute("aria-pressed", "false");
   placingPeople = false;
+  placingItem = null;
   peopleEl.setAttribute("aria-pressed", "false");
   currentNameEl.textContent = name;
   currentDotEl.style.background = rgbCss(MATERIALS[name].col);
@@ -292,7 +375,20 @@ function stampAt(x: number, y: number): void {
   if (placingPeople) {
     // One person per tap. A drag would otherwise drop a crowd on one spot.
     if (!lastPoint) addPerson(people, x, y);
+  } else if (placingItem) {
+    // One piece per tap, standing on the cell that was tapped: the sprite is
+    // anchored by its top-left, so lift it by its own height.
+    if (!lastPoint) {
+      const def = ITEMS.find((i) => i.id === placingItem);
+      if (def) {
+        const w = Math.ceil(def.pw / 4);
+        const h = Math.ceil(def.ph / 4);
+        placeItem(world, def.id, x - Math.floor(w / 2), y - h + 1);
+        persist();
+      }
+    }
   } else {
+    if (erasing) removeItemsAt(world, x, y);
     paint(world, x, y, brush, erasing ? null : selected);
   }
   if (hintEl && !hintEl.classList.contains("gone")) hintEl.classList.add("gone");
@@ -579,17 +675,66 @@ for (const type of ["pointerdown", "keydown"] as const) {
 // ---------------------------------------------------------------- loop
 
 function peopleViews(): readonly PersonView[] {
-  return people.list.map((p) => ({
-    x: p.x,
-    y: p.y,
-    dir: p.dir,
-    walk: p.walk,
-    swim: p.swim,
-    alive: p.cause === null ? 1 : Math.max(0, p.dead / 26),
-    cause: p.cause,
-    tunic: TUNICS[p.tunic] ?? TUNICS[0]!,
-  }));
+  return people.list.map((p) => {
+    let carrying = false;
+    if (p.work) {
+      for (const n of p.work.carry.values()) {
+        if (n > 0) { carrying = true; break; }
+      }
+    }
+    return {
+      x: p.x,
+      y: p.y,
+      dir: p.dir,
+      walk: p.walk,
+      swim: p.swim,
+      alive: p.cause === null ? 1 : Math.max(0, p.dead / 26),
+      cause: p.cause,
+      tunic: TUNICS[p.tunic] ?? TUNICS[0]!,
+      action: p.action,
+      actionTimer: p.actionTimer,
+      carrying,
+    };
+  });
 }
+
+/**
+ * Give the settlement one tick of thought. Each person without a live order
+ * asks the colony what to do next, then works it. Claims held by the dead are
+ * released so somebody else can pick the job up.
+ */
+const THINK_COOLDOWN = 45;
+
+function stepColony(): void {
+  if (people.list.length === 0) return;
+  for (const person of people.list) {
+    if (person.cause !== null) continue;
+    if (!person.work) person.work = createWorker();
+    const w = person.work;
+    if ((!w.order || w.order.done) && (w.thinkIn ?? 0) <= 0) {
+      // Finding a site scans thousands of cells, so an idle person asks
+      // again only every few seconds instead of every tick.
+      if (!think(world, person, colony)) w.thinkIn = THINK_COOLDOWN;
+    }
+    if ((w.thinkIn ?? 0) > 0) w.thinkIn! -= 1;
+    stepWorker(world, person, w);
+  }
+  pruneClaims(colony, people.list);
+}
+
+/** World items as the renderer wants them: sprite rows plus their palette. */
+function itemViews(): readonly PlacedItemView[] {
+  const out: PlacedItemView[] = [];
+  for (const it of world.items) {
+    const def = ITEMS.find((d) => d.id === it.id);
+    if (!def) continue;
+    out.push({ x: it.x, y: it.y, rows: def.rows, ink: ITEM_INK });
+  }
+  return out;
+}
+
+/** Left edge of the view in cells; the stage scrolls this. */
+let cameraX = 0;
 
 let lastFrame = performance.now();
 let accumulator = 0;
@@ -604,6 +749,7 @@ function frame(now: number): void {
     while (accumulator >= TICK_MS && steps < 12) {
       stepWorld(world);
       stepPeople(world, people);
+      stepColony();
       if (weatherOn) weather = stepWeather(world, weather);
       accumulator -= TICK_MS;
       steps++;
@@ -612,8 +758,10 @@ function frame(now: number): void {
     accumulator = 0;
   }
 
+  renderer.setCamera(cameraX);
   renderer.draw(world);
   renderer.drawSky(weatherOn ? weather : null);
+  renderer.drawItems(itemViews());
   renderer.drawPeople(peopleViews());
   requestAnimationFrame(frame);
 
@@ -684,10 +832,18 @@ declare global {
       addPerson: (x: number, y: number) => void;
       people: () => { x: number; y: number; swim: boolean; cause: string | null; dead: number }[];
       stepPeople: (n: number) => void;
+      /** Advance people and the colony without redrawing, for long runs. */
+      runOnce: (n: number) => void;
+      colonyState: () => { built: number; orders: (string | null)[]; claims: number };
       persist: () => void;
       restore: () => boolean;
       newWorld: (theme?: string) => void;
       savedAt: () => number | null;
+      stampAt: (id: string, x: number, y: number) => boolean;
+      placeItem: (id: string, x: number, y: number) => boolean;
+      items: () => { id: string; x: number; y: number }[];
+      setCamera: (x: number) => void;
+      stamps: () => { id: string; name: string; w: number; h: number }[];
     };
   }
 }
@@ -700,6 +856,7 @@ window.__particle = {
     for (let i = 0; i < n; i++) stepWorld(world);
     renderer.draw(world);
     renderer.drawSky(weatherOn ? weather : null);
+    renderer.drawItems(itemViews());
   },
   paused: () => paused,
   brush: (n) => {
@@ -711,6 +868,7 @@ window.__particle = {
     paint(world, x, y, brush, erasing ? null : selected);
     renderer.draw(world);
     renderer.drawSky(weatherOn ? weather : null);
+    renderer.drawItems(itemViews());
   },
   music: () => music.status(),
   musicOrder: () => music.order(),
@@ -724,6 +882,30 @@ window.__particle = {
   },
   addPerson: (x, y) => { addPerson(people, x, y); },
   persist: () => persist(),
+  setCamera: (x) => { cameraX = x; },
+  stampAt: (id, x, y) => {
+    const s = STAMP_BY_ID.get(id);
+    if (!s) return false;
+    if (s.item) {
+      placeItem(world, s.item.itemId, x, y);
+    } else {
+      for (const c of s.cells) {
+        if (c.back) setBack(world, x + c.dx, y + c.dy, c.mat);
+        else setCell(world, x + c.dx, y + c.dy, c.mat);
+      }
+    }
+    renderer.draw(world);
+    renderer.drawItems(itemViews());
+    return true;
+  },
+  placeItem: (id, x, y) => {
+    const ok = placeItem(world, id, x, y);
+    renderer.draw(world);
+    renderer.drawItems(itemViews());
+    return ok;
+  },
+  items: () => world.items.map((it) => ({ id: it.id, x: it.x, y: it.y })),
+  stamps: () => STAMPS.map((s) => ({ id: s.id, name: s.name, w: s.w, h: s.h })),
   restore: () => { restore(); return true; },
   newWorld: (theme) => startNewWorld(theme as WorldTheme | undefined),
   savedAt: () => {
@@ -738,8 +920,24 @@ window.__particle = {
   stepPeople: (n) => {
     for (let i = 0; i < n; i++) { stepWorld(world); stepPeople(world, people); }
     renderer.draw(world);
+    renderer.drawItems(itemViews());
     renderer.drawPeople(peopleViews());
   },
+  runOnce: (n) => {
+    for (let i = 0; i < n; i++) {
+      stepWorld(world);
+      stepPeople(world, people);
+      stepColony();
+    }
+    renderer.draw(world);
+    renderer.drawItems(itemViews());
+    renderer.drawPeople(peopleViews());
+  },
+  colonyState: () => ({
+    built: Array.from(colony.built.values()).reduce((a, b) => a + b, 0),
+    orders: people.list.map((p) => p.work?.order?.stamp.id ?? null),
+    claims: colony.claims.length,
+  }),
   // Advance the sim and the weather together, as the frame loop does, without
   // waiting on animation frames. Used by automated checks only.
   stepWeather: (n) => {
@@ -749,5 +947,6 @@ window.__particle = {
     }
     renderer.draw(world);
     renderer.drawSky(weatherOn ? weather : null);
+    renderer.drawItems(itemViews());
   },
 };

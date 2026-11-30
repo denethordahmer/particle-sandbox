@@ -13,6 +13,7 @@
 // concrete cell outcomes in outcomes.ts.
 import { MATERIAL_NAMES, MATERIALS, reaction, type MaterialName, type MaterialProps } from "./materials";
 import { resolveOutcome } from "./outcomes";
+import type { PlacedItem } from "./items";
 
 export const EMPTY = 0;
 
@@ -91,6 +92,19 @@ export interface World {
    * nothing and the water count grew.
    */
   readonly origin: Uint8Array;
+  /**
+   * A second grid, drawn behind the first and never simulated. This is how a
+   * house has walls you can see through: paint a wall into `back` and the
+   * player still sees the room, the furniture and the people inside it. It
+   * does not collide, react, fall or burn, and a person walks straight past it.
+   */
+  readonly back: Uint8Array;
+  /**
+   * Finished scenery placed in one go: furniture, doors, windows, ornaments.
+   * Each entry is a sprite drawn over the world at four pixels per cell. Items
+   * never simulate and people walk straight past them.
+   */
+  items: PlacedItem[];
   tick: number;
   readonly random: () => number;
 }
@@ -108,6 +122,8 @@ export function createWorld(width: number, height: number, seed = 1): World {
     heat: new Uint16Array(n),
     dir: new Uint8Array(n),
     origin: new Uint8Array(n),
+    back: new Uint8Array(n),
+    items: [],
     tick: 0,
     random: makeRandom(seed),
   };
@@ -156,6 +172,48 @@ export function setCell(w: World, x: number, y: number, name: MaterialName | nul
   // generated-world lava or a boiled steam kept its marker after being
   // repainted, and the marker changed how the new material behaved.
   w.origin[i] = 0;
+}
+
+/**
+ * Paint a background wall cell. Background is scenery: it never simulates.
+ *
+ * The foreground cell is cleared at the same time, because a wall is only
+ * visible where nothing is in front of it. Without this, building a house on
+ * solid ground left the ground in front of every wall and the house looked
+ * buried.
+ */
+export function setBack(w: World, x: number, y: number, name: MaterialName | null): void {
+  if (x < 0 || y < 0 || x >= w.width || y >= w.height) return;
+  const i = y * w.width + x;
+  w.back[i] = name === null ? EMPTY : idOf(name);
+  if (name !== null && w.cells[i] !== EMPTY) {
+    w.cells[i] = EMPTY;
+    w.life[i] = 0;
+    w.heat[i] = 0;
+    w.origin[i] = 0;
+  }
+}
+
+/**
+ * Stamp a house: its background wall, then its solid parts. A house is a
+ * room you can see into, so most of its wall is background and only the frame
+ * and the roof are solid. `wall` is what the background is painted with.
+ */
+export function stampBack(
+  w: World,
+  cells: readonly { dx: number; dy: number; mat: MaterialName }[],
+  x: number,
+  y: number,
+  wall: MaterialName,
+): void {
+  for (const c of cells) setBack(w, x + c.dx, y + c.dy, wall);
+}
+
+/** The background material at a cell, or null. */
+export function getBack(w: World, x: number, y: number): MaterialName | null {
+  if (x < 0 || y < 0 || x >= w.width || y >= w.height) return null;
+  const id = w.back[y * w.width + x]!;
+  return id === EMPTY ? null : nameOf(id);
 }
 
 /** Place a weather drop, which soaks away once it has landed. */
@@ -589,6 +647,16 @@ function stepReactions(w: World): void {
         if (spendFrom >= 0 && w.heat[spendFrom]! <= cost) continue;
         // Remember what a new cell came from when it is steam boiled out of
         // water, so it can condense back into that water later.
+        // A bomb that reacts detonates: one cell becoming Fire was what made
+        // it read as a red dot that faded, with no damage and no pop.
+        if (aName === "Bomb" && out.a === "Fire") {
+          detonate(w, x, y);
+          break;
+        }
+        if (bName === "Bomb" && out.b === "Fire") {
+          detonate(w, nx, ny);
+          break;
+        }
         if (aChanged) {
           applyResult(w, i, out.a);
           if (out.a === "Steam" && aName === "Water") w.origin[i] = WATER_ID;
@@ -602,6 +670,74 @@ function stepReactions(w: World): void {
         break; // one reaction per cell per tick
       }
     }
+  }
+}
+
+/** Radius of a bomb's blast, in cells. */
+const BLAST_RADIUS = 7;
+/** Materials a blast shatters into gravel rather than clearing. */
+const SHATTERS: ReadonlySet<string> = new Set([
+  "Stone", "Limestone", "Clay", "Sand", "Gravel", "Ice", "Glass", "Coal", "Wood",
+]);
+
+/**
+ * Detonate a bomb at a cell. This is what makes a bomb feel like a bomb rather
+ * than a red dot: a crater, shattered rock turned to gravel, a ring of fire
+ * thrown outward, and anything flammable nearby set alight.
+ *
+ * The blast is bounded by the grid and by BLAST_RADIUS, so it cannot cascade
+ * across the world. Bedrock and Obsidian survive, which is what makes them the
+ * materials for containing one.
+ */
+export function detonate(w: World, cx: number, cy: number): void {
+  const r = BLAST_RADIUS;
+  const r2 = r * r;
+  const bedrock = idOf("Bedrock");
+  const obsidian = idOf("Obsidian");
+  const fire = idOf("Fire");
+  const gravel = idOf("Gravel");
+
+  for (let dy = -r; dy <= r; dy++) {
+    for (let dx = -r; dx <= r; dx++) {
+      const x = cx + dx;
+      const y = cy + dy;
+      if (x < 1 || y < 1 || x >= w.width - 1 || y >= w.height - 1) continue;
+      const d2 = dx * dx + dy * dy;
+      if (d2 > r2) continue;
+      const i = y * w.width + x;
+      const id = w.cells[i]!;
+      if (id === bedrock || id === obsidian) continue;
+
+      // Clear the core, shatter the rim, and set the outer edge alight.
+      if (d2 <= (r - 3) * (r - 3)) {
+        w.cells[i] = EMPTY;
+        w.life[i] = 0;
+        w.heat[i] = 0;
+        w.origin[i] = 0;
+      } else if (id !== EMPTY && SHATTERS.has(nameOf(id)!)) {
+        applyResult(w, i, "Gravel");
+      } else if (id === EMPTY && d2 > (r - 2) * (r - 2) && w.random() < 0.45) {
+        // A ragged ring of flame at the edge of the blast.
+        w.cells[i] = fire;
+        w.life[i] = 40 + Math.floor(w.random() * 40);
+        w.heat[i] = 1200;
+      } else if (id !== EMPTY && d2 > (r - 2) * (r - 2)) {
+        // Loose material at the rim is thrown and scorched.
+        if (w.random() < 0.3) w.cells[i] = gravel;
+      }
+    }
+  }
+  // A puff of hot smoke: a few steam cells thrown upward from the core.
+  for (let k = 0; k < 10; k++) {
+    const a = w.random() * Math.PI * 2;
+    const rad = 1 + w.random() * 3;
+    const x = Math.round(cx + Math.cos(a) * rad);
+    const y = Math.round(cy + Math.sin(a) * rad) - 2;
+    if (x < 1 || y < 1 || x >= w.width - 1 || y >= w.height - 1) continue;
+    const i = y * w.width + x;
+    if (w.cells[i] !== EMPTY) continue;
+    applyResult(w, i, "Steam");
+    w.heat[i] = 900;
   }
 }
 
@@ -626,5 +762,7 @@ export function clearWorld(w: World): void {
   w.heat.fill(0);
   w.dir.fill(0);
   w.origin.fill(0);
+  w.back.fill(0);
+  w.items.length = 0;
   w.moved.fill(0);
 }

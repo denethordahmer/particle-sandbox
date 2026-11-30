@@ -26,7 +26,7 @@ function run(w: ReturnType<typeof createWorld>, ticks: number): void {
 }
 
 // ---- roster sanity
-check("48 materials", MATERIAL_NAMES.length === 48);
+check("52 materials", MATERIAL_NAMES.length === 52);
 check("ids round-trip", idOf("Toxic Gas") > 0 && idOf("Molten Metal") > 0);
 
 // ---- powder falls exactly one cell per tick
@@ -288,7 +288,7 @@ check("ids round-trip", idOf("Toxic Gas") > 0 && idOf("Molten Metal") > 0);
     }
   }
   check("all reacting pairs have valid symmetric outcomes", bad === 0, `bad=${bad} pairs=${pairs}`);
-  check("reacting pair count matches board", pairs === 602, `pairs=${pairs}`);
+  check("reacting pair count matches board", pairs === 648, `pairs=${pairs}`);
 }
 
 // ---- invariants after chaos: ids stay in range, no crash
@@ -337,7 +337,7 @@ check("ids round-trip", idOf("Toxic Gas") > 0 && idOf("Molten Metal") > 0);
 // ---- regression: every material that is loose stuff must fall to the floor
 // Bedrock, Stone and Glass are wall materials and stay put on purpose.
 {
-  const STATIC = new Set(["Bedrock", "Stone", "Glass", "Metal", "Obsidian", "Limestone", "Clay"]);
+  const STATIC = new Set(["Bedrock", "Stone", "Glass", "Metal", "Obsidian", "Limestone", "Clay", "Plank", "Brick", "Timber", "Cut Stone"]);
   const hanging: string[] = [];
   for (const nm of MATERIAL_NAMES) {
     if (STATIC.has(nm) || nm === "Fire" || nm === "Spark" || nm === "Lightning" || nm === "Plasma") continue;
@@ -840,13 +840,20 @@ check("ids round-trip", idOf("Toxic Gas") > 0 && idOf("Molten Metal") > 0);
   check("a person swims in water and survives", swam && swimmer.list[0] !== undefined,
     `swam=${swam} present=${swimmer.list[0] !== undefined}`);
 
+  // A one-cell step on the ground: the cell above the floor is filled, with
+  // clear air above it, so it is something to walk up.
   const ledge = flat();
-  setCell(ledge, 20, 28, null);
-  setCell(ledge, 20, 27, "Stone");
+  setCell(ledge, 20, 28, "Stone");
   const climber = createPeople();
   addPerson(climber, 12, 28);
-  for (let t = 0; t < 200; t++) stepPeople(ledge, climber);
-  check("a person steps over a one-cell ledge", climber.list[0]!.x > 21, `x=${climber.list[0]!.x.toFixed(1)}`);
+  // Stop at the crossing: past the step and past the far edge would only show
+  // them walking back again.
+  let crossed = false;
+  for (let t = 0; t < 200; t++) {
+    stepPeople(ledge, climber);
+    if (climber.list[0]!.x > 21) { crossed = true; break; }
+  }
+  check("a person steps over a one-cell ledge", crossed, `x=${climber.list[0]!.x.toFixed(1)}`);
 
   const wall = flat();
   for (let y = 25; y < 29; y++) setCell(wall, 20, y, "Stone");

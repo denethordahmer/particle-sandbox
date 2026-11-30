@@ -57,6 +57,15 @@ M["Metal"]    = m("structure",(154,165,177),"solid", 7.8, melt=2, acidvuln=2, co
 M["Wood"]     = m("structure",(139,90,43),"solid", 0.6, fuel=2, acidvuln=2, shatter=True)
 M["Sponge"]   = m("structure",(217,178,106),"solid", 0.3, fuel=1, absorb=True, acidvuln=1)
 M["Clay"]     = m("structure",(176,107,74),"solid", 1.8, melt=2, acidvuln=2, shatter=True)
+# ---- worked building materials
+# Made from gathered raw stock. Lighter than the rock they come from, so a
+# person can raise a wall of them, and each reads as deliberately made rather
+# than dug up. Cut Stone is dressed stone: stronger than the rubble it came
+# from and acid-resistant, which is what makes a good building.
+M["Plank"]     = m("structure",(168,118,64),"solid", 0.6, fuel=2, acidvuln=2, shatter=True)
+M["Brick"]     = m("structure",(158,74,58),"solid", 1.9, acidvuln=2, shatter=True)
+M["Timber"]    = m("structure",(104,70,38),"solid", 0.7, fuel=2, acidvuln=2, shatter=True)
+M["Cut Stone"] = m("structure",(138,146,158),"solid", 2.7, melt=2, acidvuln=1, shatter=True)
 # ---- granular
 # Dry, free-running grains tumble off a slope at ~35 degrees. Powders that are
 # damp, sticky or blocky heap up steeper, so they read as different stuff.
@@ -124,8 +133,9 @@ ORDER = ["Stone","Bedrock","Ice","Glass","Metal","Wood","Sponge","Clay",
          "Fire","Spark","Molten Metal","Phosphor",
          "Foam","Bomb","Hydrogen","Thermite","Crystal","Obsidian","Quicklime","Dry Ice",
          "Wax",
-         "Gold","Iron Ore","Rust","Sulphur"]
-assert len(ORDER) == 48
+         "Gold","Iron Ore","Rust","Sulphur",
+         "Plank","Brick","Timber","Cut Stone"]
+assert len(ORDER) == 52
 
 SPECIAL = {}
 def sp(a, b, sym, why):
@@ -867,7 +877,7 @@ def overview():
     f_t, f_s, f_h, f_c, f_l = font(62, True), font(24), font(15, True), font(16, True), font(20)
     band(d, W)
     d.text((MARG, MARG), "PARTICLE SANDBOX — FULL REACTION BOARD", font=f_t, fill=TEXT)
-    d.text((MARG, MARG + 78), "All 48 materials against all 48. 1,128 pairs. Row meets column.",
+    d.text((MARG, MARG + 78), "All 52 materials against all 52. 1,326 pairs. Row meets column.",
            font=f_s, fill=MUTED)
     headers(img, ORDER, left, top, cell, f_h)
     for i, rn in enumerate(ORDER):
@@ -898,7 +908,7 @@ def detail(cols, idx, total):
     f_t, f_s, f_h, f_c, f_l = font(50, True), font(22), font(16, True), font(26, True), font(19)
     band(d, W, 150)
     d.text((MARG, MARG), f"REACTION BOARD  {idx}/{total}", font=f_t, fill=TEXT)
-    d.text((MARG, MARG + 62), f"All 48 materials (rows) against {cols[0]} → {cols[-1]} (columns).",
+    d.text((MARG, MARG + 62), f"All 52 materials (rows) against {cols[0]} → {cols[-1]} (columns).",
            font=f_s, fill=MUTED)
     headers(img, cols, left, top, cell, f_h)
     for i, rn in enumerate(ORDER):

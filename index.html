@@ -438,6 +438,13 @@
         box-shadow: 0 0 0 1px rgb(0 0 0 / 45%) inset;
       }
 
+      /* Item chips show the piece itself, scaled to chip height. */
+      .chip canvas.thumb {
+        inline-size: auto;
+        block-size: 26px;
+        image-rendering: pixelated;
+      }
+
       .chip[aria-selected="true"] {
         border-color: var(--accent);
         background: #2a2118;
@@ -949,7 +956,7 @@
         <p class="eyebrow">A falling-sand toy</p>
         <h1><span>Particle</span><span>Sandbox</span></h1>
         <div class="rule"></div>
-        <p class="tag"><b>48 materials</b> that fall, flow, burn and melt</p>
+        <p class="tag"><b>52 materials</b> that fall, flow, burn and melt</p>
         <div class="swatches" aria-hidden="true">
           <i style="--c:#e0c070"></i><i style="--c:#3b82f6"></i><i style="--c:#ff5a1f"></i>
           <i style="--c:#7ddb2a"></i><i style="--c:#ff8a00"></i><i style="--c:#a5e8f0"></i>
@@ -959,8 +966,8 @@
         <button id="begin" class="start" type="button">Begin</button>
         <p class="fine">Tap to start &middot; music follows</p>
         <div class="stats" aria-hidden="true">
-          <div><strong>48</strong><span>Materials</span></div>
-          <div><strong>602</strong><span>Reactions</span></div>
+          <div><strong>52</strong><span>Materials</span></div>
+          <div><strong>648</strong><span>Reactions</span></div>
           <div><strong>6</strong><span>Tracks</span></div>
         </div>
       </div>

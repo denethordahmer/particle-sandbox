@@ -21,6 +21,13 @@ interface SavedPerson {
   tunic?: number;
 }
 
+/** A placed scenery item: an id from the art catalogue and a cell anchor. */
+interface SavedItem {
+  id: string;
+  x: number;
+  y: number;
+}
+
 export interface SavedWorld {
   version: 1;
   width: number;
@@ -28,6 +35,10 @@ export interface SavedWorld {
   /** Run-length encoded cell ids: [count, id, count, id, ...]. */
   runs: number[];
   people: SavedPerson[];
+  /** Background wall cells, run-length encoded with the same scheme. */
+  back?: number[];
+  /** Furniture and ornaments, placed whole. */
+  items?: SavedItem[];
   weather: boolean;
   savedAt: number;
 }
@@ -78,6 +89,8 @@ export function saveWorld(
       width: world.width,
       height: world.height,
       runs: encode(world.cells),
+      back: encode(world.back),
+      items: world.items.map((it) => ({ id: it.id, x: it.x, y: it.y })),
       people: people.map((p) => ({
         x: +p.x.toFixed(2), y: +p.y.toFixed(2), dir: p.dir, tunic: p.tunic,
       })),
@@ -114,6 +127,22 @@ export function loadWorld(): LoadResult | null {
 
     const world = createWorld(record.width, record.height, 1);
     decode(runs, world.cells);
+    // Older saves have no back layer or items; both are optional.
+    if (Array.isArray(record.back)) {
+      const backRuns: number[] = [];
+      for (let i = 0; i + 1 < record.back.length; i += 2) {
+        const id = record.back[i + 1]!;
+        backRuns.push(record.back[i]!, id >= 0 && id <= maxId ? id : 0);
+      }
+      decode(backRuns, world.back);
+    }
+    if (Array.isArray(record.items)) {
+      for (const it of record.items) {
+        if (!it || typeof it.id !== "string") continue;
+        if (!Number.isFinite(it.x) || !Number.isFinite(it.y)) continue;
+        world.items.push({ id: it.id, x: Math.trunc(it.x), y: Math.trunc(it.y) });
+      }
+    }
     return { world, people: record.people, weather: record.weather === true };
   } catch {
     return null;

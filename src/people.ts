@@ -2,6 +2,9 @@
 
 import { idOf, type World } from "./sim";
 import { MATERIAL_NAMES, MATERIALS } from "./materials";
+import type { Worker } from "./work";
+
+export type PersonAction = "idle" | "walk" | "fall" | "climb" | "mine" | "build" | "swim";
 
 export interface Person {
   /** Position in cells, fractional so the walk is smooth rather than 4 px hops. */
@@ -9,12 +12,18 @@ export interface Person {
   y: number;
   /** Facing: -1 left, 1 right. */
   dir: 1 | -1;
-  /** Ticks spent walking, for the two-frame step animation. */
+  /** Ticks spent walking, for the four-frame step animation. */
   walk: number;
   /** True while standing on something solid. */
   grounded: boolean;
   /** True while treading water or oil. */
   swim: boolean;
+  /**
+   * True while a builder is off the ground working at height. The body hangs
+   * against a surface instead of falling, so a house taller than a person's
+   * reach can still be finished.
+   */
+  climbing: boolean;
   /** Cells of fall left over after the last drop, used to kill a long fall. */
   fallFrom: number;
   /** 0..1, fades out over the death animation. */
@@ -27,6 +36,19 @@ export interface Person {
    * colour, so nothing has to change when jobs arrive.
    */
   tunic: number;
+  /** What this person is doing and carrying. */
+  work: Worker | null;
+  /** Where they are trying to walk to, in cells, or null to just wander. */
+  target: number | null;
+  /** Ticks spent pushing against an obstacle, used for the detour. */
+  blocked: number;
+  /** Position a few ticks ago, for stuck detection. */
+  lastX: number;
+  stuckFor: number;
+  /** Current visual action for sprite selection. */
+  action: PersonAction;
+  /** Ticks left on a mining/building swing, so the arm animation plays out. */
+  actionTimer: number;
 }
 
 /**
@@ -48,7 +70,7 @@ export interface People {
   readonly list: Person[];
 }
 
-const SPEED = 0.9;            // cells per tick
+const SPEED = 0.35;           // cells per tick, a stroll not a sprint
 const FALL_STEP = 0.55;       // cells per tick while dropping
 const STEP_UP = 1;            // a person climbs obstacles this many cells high
 const STEP_DOWN = 2;          // and walks down this many without falling
@@ -94,10 +116,18 @@ export function addPerson(p: People, x: number, y: number): boolean {
     walk: 0,
     grounded: false,
     swim: false,
+    climbing: false,
     fallFrom: y,
     dead: 0,
     cause: null,
     tunic: nextTunic(p),
+    work: null,
+    target: null,
+    blocked: 0,
+    lastX: x + 0.5,
+    stuckFor: 0,
+    action: "idle",
+    actionTimer: 0,
   });
   return true;
 }
@@ -108,8 +138,15 @@ export function restorePerson(
 ): boolean {
   if (p.list.length >= MAX_PEOPLE) return false;
   p.list.push({
-    x, y, dir, walk: 0, grounded: false, swim: false, fallFrom: y, dead: 0, cause: null,
+    x, y, dir, walk: 0, grounded: false, swim: false, climbing: false, fallFrom: y, dead: 0, cause: null,
     tunic: Number.isFinite(tunic) ? Math.abs(Math.trunc(tunic)) % TUNICS.length : nextTunic(p),
+    work: null,
+    target: null,
+    blocked: 0,
+    lastX: x + 0.5,
+    stuckFor: 0,
+    action: "idle",
+    actionTimer: 0,
   });
   return true;
 }
@@ -170,18 +207,67 @@ function walkStep(w: World, person: Person): void {
     return;
   }
 
-  // A wall at body height stops them, unless it is only one cell tall, which
-  // they step over.
-  if (filledAt(w, cx, cy)) {
-    if (!filledAt(w, cx, cy - 1) && STEP_UP > 0) {
-      person.y -= 1;
+  // Aim at the target if there is one, so a worker heads for their job
+  // instead of strolling.
+  if (person.target !== null) {
+    const d = person.target - person.x;
+    if (Math.abs(d) < 0.6) { person.target = null; return; }
+    person.dir = d > 0 ? 1 : -1;
+  }
+
+  // A liquid they can swim in is an invitation, not a wall: walk in and let
+  // the swim handling take over. Snow and other loose powder is walkable.
+  if (SWIM_IDS.has(materialAt(w, cx, cy))) {
+    person.x = nextX;
+    person.walk += 1;
+    return;
+  }
+
+  // A step up: if the cell ahead at foot height is filled but the cell above
+  // it is clear, and there is ground to stand on at the top, climb it. This
+  // covers a one-cell ledge as well as a low wall the person can hop onto.
+  // Hazards are never stepped over: a person who reaches lava, fire or acid
+  // must touch it, not hop onto it.
+  // Hazard cells are walked into, not over: they are not ground and they do
+  // not block, so the contact check can kill the person on arrival.
+  const ahead = materialAt(w, cx, cy);
+  if (HAZARD_CAUSE.has(ahead)) {
+    person.x = nextX;
+    person.walk += 1;
+    return;
+  }
+  if (filledAt(w, cx, cy) && !filledAt(w, cx, cy - 1) && STEP_UP > 0) {
+    const top = cy - 1;
+    // Ground must exist at the top of the step, or they would climb into air.
+    if (solidAt(w, cx, top + 1)) {
+      person.y = top;
       person.x = nextX;
       person.walk += 1;
       return;
     }
-    person.dir = person.dir === 1 ? -1 : 1;
+  }
+
+  // A taller wall stops a wanderer, who turns back. A person with a target
+  // tries to go around: they keep walking into the obstruction for a while,
+  // and if that fails they pick a side and go round it.
+  if (filledAt(w, cx, cy) || filledAt(w, cx, cy - 1)) {
+    if (person.target === null) {
+      person.dir = person.dir === 1 ? -1 : 1;
+      return;
+    }
+    person.blocked = (person.blocked ?? 0) + 1;
+    if (person.blocked > 30) {
+      // Detour: try the side with more open space, and drop the target once
+      // we have moved clear so the caller re-plans.
+      const leftClear = !filledAt(w, cx - 1, cy) && !filledAt(w, cx - 1, cy - 1);
+      person.dir = leftClear ? -1 : 1;
+      person.x = nextX;
+      person.blocked = 0;
+      return;
+    }
     return;
   }
+  person.blocked = 0;
 
   // A drop of a cell or two is a step down, not a fall. Anything deeper is
   // left to the fall handling in stepPeople.
@@ -201,10 +287,11 @@ function walkStep(w: World, person: Person): void {
 
 /** True when the person's lower body is inside a liquid they can swim in. */
 function inSwimLiquid(w: World, cx: number, cy: number): boolean {
-  // The sprite is taller than one cell, so check the few cells it covers
-  // above the feet. A person standing in a pool is in water even though the
-  // cell at their feet is the empty space they stand in.
-  for (let dy = 1; dy <= 3; dy++) {
+  // Check the cell at the feet and the few above it. A person who has climbed
+  // onto the surface sits with their feet in the top cell of the pool, so the
+  // feet cell must count; a person standing beside a pool has dry feet and
+  // must not.
+  for (let dy = 0; dy <= 2; dy++) {
     if (SWIM_IDS.has(materialAt(w, cx, cy - dy))) return true;
   }
   return false;
@@ -219,13 +306,32 @@ function floorBelow(w: World, x: number, y: number): number | null {
 }
 
 /**
+ * The nearest column whose body height is clear, searching outward from x.
+ * Used to rescue a person who is inside a tree or a wall.
+ */
+function nearestOpenColumn(w: World, x: number, y: number): number | null {
+  for (let d = 1; d <= 14; d++) {
+    for (const sx of [x - d, x + d]) {
+      if (sx < 1 || sx >= w.width - 1) continue;
+      let buried = 0;
+      for (let dy = 1; dy <= 3; dy++) if (filledAt(w, sx, y - dy)) buried++;
+      if (buried < 2) return sx;
+    }
+  }
+  return null;
+}
+
+/**
  * A person's head and body occupy several cells above their feet. Standing in
  * a gap is normal; having the cells at head height filled means they are
  * inside a wall, and they need to climb out rather than sink through it.
  */
 function isBuried(w: World, x: number, y: number): boolean {
+  // Buried means the body cells are filled, not the cell at the feet: the
+  // feet cell is the space a person stands in, and standing on the floor is
+  // normal. A person inside a wall has their waist and head in solid.
   let filled = 0;
-  for (let dy = 1; dy <= 3; dy++) if (filledAt(w, x, y - dy)) filled++;
+  for (let dy = 1; dy <= 3; dy++) if (solidAt(w, x, y - dy)) filled++;
   return filled >= 2;
 }
 
@@ -245,10 +351,20 @@ export function stepPeople(w: World, people: People): void {
     let cy = Math.floor(person.y);
 
     // Climb out if the body is inside solid ground. This happens when a person
-    // is placed on a slope, or the player pours material on top of them.
-    for (let lift = 0; lift < 12 && isBuried(w, cx, cy); lift++) {
-      person.y -= 1;
-      cy = Math.floor(person.y);
+    // is placed on a slope, or the player pours material on top of them. If a
+    // few cells up is still solid they are inside a tree or a wall, so they
+    // step sideways instead of climbing for ever.
+    if (isBuried(w, cx, cy)) {
+      const open = nearestOpenColumn(w, cx, cy);
+      if (open !== null) {
+        person.x = open + 0.5;
+        // Put their feet on the ground of that column.
+        const floor = floorBelow(w, open, cy - 1);
+        person.y = floor === null ? cy : floor - 1;
+        person.grounded = true;
+        person.fallFrom = person.y;
+        continue;
+      }
     }
 
     // Hazards kill on contact. The body is several cells tall, so check the
@@ -264,33 +380,118 @@ export function stepPeople(w: World, people: People): void {
     }
 
     // Swim first: a liquid body holds a person up, so it is never a fall.
+    // They float at the surface of their own column and paddle across, so a
+    // pool is crossed rather than stood beside.
     if (inSwimLiquid(w, cx, cy)) {
       person.swim = true;
       person.grounded = false;
+      person.action = "swim";
+      person.actionTimer = 0;
+      // Find the waterline in this column and float just under it.
+      let surface = cy;
+      while (surface - 1 >= 0 && SWIM_IDS.has(materialAt(w, cx, surface - 1))) surface--;
+      const floatY = surface + 0.6;
+      if (person.y > floatY + 0.2) person.y -= 0.4;
+      else if (person.y < floatY - 0.2) person.y += 0.3;
+      else person.y = floatY;
       person.fallFrom = person.y;
-      if (SWIM_IDS.has(materialAt(w, cx, cy))) {
-        // Rise until the feet reach the surface.
-        person.y -= 0.35;
+
+      // Paddle sideways, turning at a wall or the world edge.
+      const nextX = person.x + SPEED * 0.6 * person.dir;
+      const nx = Math.floor(nextX);
+      const blocked = nx < 1 || nx >= w.width - 1 || filledAt(w, nx, Math.floor(person.y) - 1);
+      if (blocked) {
+        person.dir = person.dir === 1 ? -1 : 1;
       } else {
-        person.x += SPEED * 0.45 * person.dir;
-        const nx = Math.floor(person.x);
-        if (filledAt(w, nx, cy)) person.dir = person.dir === 1 ? -1 : 1;
+        person.x = nextX;
         person.walk += 1;
       }
       continue;
     }
     person.swim = false;
 
-    // On the ground: walk. In the air: drop until the ground arrives.
+    // Stuck detection: a person with somewhere to be who has not moved in a
+    // while steps sideways to get free. This catches being wedged inside a
+    // tree trunk, which the wall check cannot see.
+    if (person.target !== null) {
+      if (Math.abs(person.x - person.lastX) < 0.15) {
+        person.stuckFor++;
+        if (person.stuckFor > 45) {
+          const open = nearestOpenColumn(w, cx, cy);
+          if (open !== null && open !== cx) {
+            person.x = open + 0.5;
+            const floor = floorBelow(w, open, cy - 1);
+            person.y = floor === null ? cy : floor - 1;
+          } else {
+            // No open column: climb onto whatever is beside them, which frees
+            // a person wedged against a wall they are building.
+            person.y -= 1;
+          }
+          person.stuckFor = 0;
+          person.lastX = person.x;
+        }
+      } else {
+        person.stuckFor = 0;
+        person.lastX = person.x;
+      }
+    }
+
+    // A climber owns their own body: the work code moves them along a wall.
+    // Running the walk or fall code on the same tick drags them back to the
+    // floor every frame, so the climb never gets anywhere.
+    if (person.climbing) {
+      person.grounded = false;
+      person.fallFrom = person.y;
+      person.action = "climb";
+      person.actionTimer = 0;
+      continue;
+    }
+
+    // On the ground: walk or work. In the air: drop until the ground arrives.
     if (standing(w, person.x, person.y)) {
       person.grounded = true;
       person.fallFrom = person.y;
+      const startX = person.x;
+      const startY = person.y;
+      const startTarget = person.target;
       walkStep(w, person);
+      const moved = Math.abs(person.x - startX) > 0.02 || Math.abs(person.y - startY) > 0.02;
       person.walk %= 16;
+
+      // If we just arrived at our destination (target cleared) and have work, swing!
+      const arrived = startTarget !== null && person.target === null;
+      const hasWork = person.work !== null;
+      const wantsJob = person.work?.job.kind === "mine" || person.work?.job.kind === "build";
+
+      if (arrived && hasWork && wantsJob) {
+        person.actionTimer = 12;
+        person.action = person.work!.job.kind === "mine" ? "mine" : "build";
+      } else if (person.actionTimer > 0) {
+        person.actionTimer--;
+        // Keep mining/building pose while the swing plays out
+        if (person.work?.job.kind === "mine") person.action = "mine";
+        else if (person.work?.job.kind === "build") person.action = "build";
+        else person.action = "idle";
+      } else if (moved) {
+        person.action = Math.abs(person.y - startY) > 0.5 ? "climb" : "walk";
+      } else {
+        person.action = "idle";
+      }
+      continue;
+    }
+
+    // A climber holds on rather than dropping.
+    if (person.climbing) {
+      person.grounded = false;
+      person.action = "climb";
+      person.actionTimer = 0;
+      person.fallFrom = person.y;
       continue;
     }
 
     person.grounded = false;
+    person.action = "fall";
+    person.actionTimer = 0;
     // A plunge is only fatal if there is a long way to go. Look under the
     // feet for the first ground; if the drop is deeper than LETHAL_FALL, die.
     const floor = floorBelow(w, cx, cy);

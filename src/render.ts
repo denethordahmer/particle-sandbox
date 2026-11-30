@@ -81,8 +81,20 @@ export interface Renderer {
   drawSky(sky: Sky | null): void;
   /** Paint the little people over the world. */
   drawPeople(people: readonly PersonView[]): void;
+  /**
+   * Paint the placed scenery: furniture, doors, windows, ornaments. Called
+   * after the world and before people, so a person in front of a chair hides
+   * it the way a person in a room should.
+   */
+  drawItems(items: readonly PlacedItemView[]): void;
+  /** Move the window onto the world. cx is the centre column in cells. */
+  setCamera(cx: number): void;
+  /** Cells visible across, so the caller can clamp the camera. */
+  readonly visibleCols: () => number;
   readonly palette: Palette;
 }
+
+export type PersonAction = "idle" | "walk" | "fall" | "climb" | "mine" | "build" | "swim";
 
 /** What the renderer needs to paint one person, in world cells. */
 export interface PersonView {
@@ -96,10 +108,27 @@ export interface PersonView {
   readonly cause: string | null;
   /** Tunic colour as a CSS colour. */
   readonly tunic: string;
+  /** Current action: idle, walk, fall, climb, mine, build, swim. */
+  readonly action?: PersonAction;
+  /** Ticks remaining on the current swing (mine/build). */
+  readonly actionTimer?: number;
+  /** Whether this person is carrying any materials (shows satchel/bundle). */
+  readonly carrying?: boolean;
 }
 
-/** What the renderer needs to paint the weather's cloud deck. */
-export interface Sky {
+/** One placed scenery item: its sprite and where its top-left corner sits. */
+export interface PlacedItemView {
+  readonly x: number;
+  readonly y: number;
+  /** Sprite rows, one character per sprite pixel, '.' transparent. */
+  readonly rows: readonly string[];
+  /** Palette characters to CSS colours. */
+  readonly ink: Readonly<Record<string, string>>;
+  /** Fade, so a player can see through a piece being placed. */
+  readonly alpha?: number;
+}
+
+/** What the renderer needs to paint the weather's cloud deck. */export interface Sky {
   /** The drifting puffs, in world cells. */
   readonly puffs: readonly { x: number; y: number; r: number; alpha: number }[];
   /** 0..1 overall strength, so the deck fades in and out. */
@@ -113,12 +142,23 @@ export interface Sky {
  * cells land on whole device pixels where possible. Returned dimensions are
  * in cells, which is what createWorld() wants.
  */
+/** How many screens wide a world is. Height is always one screen. */
+export type WorldSpan = "small" | "medium" | "large";
+
+export const WORLD_SPANS: Readonly<Record<WorldSpan, number>> = {
+  small: 1,
+  medium: 2.5,
+  large: 4,
+};
+
 export function worldSizeFor(
   cssWidth: number,
   cssHeight: number,
   cellPx: number,
+  span: WorldSpan = "small",
 ): { width: number; height: number } {
-  const width = Math.max(1, Math.floor(cssWidth / cellPx));
+  const screens = WORLD_SPANS[span];
+  const width = Math.max(1, Math.floor((cssWidth * screens) / cellPx));
   const height = Math.max(1, Math.floor(cssHeight / cellPx));
   return { width, height };
 }
@@ -187,6 +227,31 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
   /** World size of the last drawn frame, so the sky can line up with it. */
   let lastW = 1;
   let lastH = 1;
+  /** Left edge of the visible window, in cells. */
+  let camX = 0;
+  /** How many columns fit on screen at the current scale. */
+  let colsOnScreen = 1;
+
+  function visibleCols(): number {
+    return colsOnScreen;
+  }
+
+  function setCamera(cx: number): void {
+    camX = cx;
+  }
+
+  /** Recompute the cell scale and the visible column count. */
+  function measure(world: World): { fit: number; offsetX: number; offsetY: number } {
+    const fit = Math.min(cssH / world.height, cssW / 40);
+    colsOnScreen = Math.max(1, Math.floor(cssW / fit));
+    const maxCam = Math.max(0, world.width - colsOnScreen);
+    camX = Math.max(0, Math.min(maxCam, camX));
+    return {
+      fit,
+      offsetX: -camX * fit,
+      offsetY: (cssH - world.height * fit) / 2,
+    };
+  }
 
   function resize(w: number, h: number, dpr: number): void {
     cssW = w;
@@ -229,6 +294,18 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
       const id = cells[i]!;
       const p = i * 4;
       if (id === EMPTY) {
+        // A background wall is drawn dimmer than the foreground, so a house
+        // reads as a room you can see into rather than a solid box.
+        const backId = world.back[i]!;
+        if (backId !== EMPTY) {
+          const bp = MATERIALS[MATERIAL_NAMES[backId - 1]!];
+          cd[p] = Math.round(bp.col[0] * 0.8);
+          cd[p + 1] = Math.round(bp.col[1] * 0.8);
+          cd[p + 2] = Math.round(bp.col[2] * 0.8);
+          cd[p + 3] = 255;
+          gd[p + 3] = 0;
+          continue;
+        }
         // Air under the surface gets a faint tint, so a cavern reads as a
         // space inside rock rather than a hole cut in the picture. Air with
         // rock above it is sky; air below rock is cave.
@@ -281,11 +358,11 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
 
     lastW = world.width;
     lastH = world.height;
-    const fit = Math.min(cssW / world.width, cssH / world.height);
-    const drawW = world.width * fit;
+    // Cells are square: the scale comes from the height, and the width shows
+    // as many columns as fit. A world wider than the screen scrolls.
+    const { fit, offsetX, offsetY } = measure(world);
     const drawH = world.height * fit;
-    const offsetX = (cssW - drawW) / 2;
-    const offsetY = (cssH - drawH) / 2;
+    const drawW = world.width * fit;
 
     ctx!.fillStyle = rgb(palette.bg);
     ctx!.fillRect(0, 0, cssW, cssH);
@@ -390,8 +467,8 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
   // tall, which leaves room for doorways and furniture at a usable scale.
   function drawPeople(people: readonly PersonView[]): void {
     if (people.length === 0) return;
-    const fit = Math.min(cssW / lastW, cssH / lastH);
-    const offsetX = (cssW - lastW * fit) / 2;
+    const fit = Math.min(cssH / lastH, cssW / 40);
+    const offsetX = -camX * fit;
     const offsetY = (cssH - lastH * fit) / 2;
     const h = PERSON_PX;
     const w = Math.round((h * SPRITE_W) / SPRITE_H);
@@ -410,10 +487,48 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
       const bx = cx - w / 2;
       const by = feet - h;
       const facing = p.dir === 1 ? 1 : -1;
-      // One leg lifts every few ticks so a walking figure reads as walking.
-      const step = p.swim ? 0 : Math.floor(p.walk / 4) % 2;
-      const rows = step === 1 ? SPRITE_B : SPRITE_A;
-      const ink: Record<string, string> = { ...SPRITE_INK, T: p.tunic, D: shade(p.tunic, -22) };
+
+      // Select sprite frame based on action and animation tick.
+      const action = p.action ?? (p.swim ? "swim" : p.walk > 0 ? "walk" : "idle");
+      let rows: readonly string[] = SPRITE_IDLE;
+      const cycle = Math.floor(p.walk / 4) % 4;
+      const timer = p.actionTimer ?? 0;
+      const swingUp = timer > 6;
+
+      switch (action) {
+        case "walk":
+          rows = cycle === 1 ? SPRITE_WALK_B : cycle === 3 ? SPRITE_WALK_D : cycle === 2 ? SPRITE_WALK_C : SPRITE_WALK_A;
+          break;
+        case "fall":
+          rows = cycle % 2 === 0 ? SPRITE_FALL_A : SPRITE_FALL_B;
+          break;
+        case "climb":
+          rows = cycle % 2 === 0 ? SPRITE_CLIMB_A : SPRITE_CLIMB_B;
+          break;
+        case "mine":
+          rows = swingUp ? SPRITE_MINE_UP : SPRITE_MINE_DOWN;
+          break;
+        case "build":
+          rows = swingUp ? SPRITE_BUILD_UP : SPRITE_BUILD_DOWN;
+          break;
+        case "swim":
+          rows = cycle % 2 === 0 ? SPRITE_SWIM_A : SPRITE_SWIM_B;
+          break;
+        default:
+          rows = SPRITE_IDLE;
+          break;
+      }
+
+      const ink: Record<string, string> = {
+        ...SPRITE_INK,
+        T: p.tunic,
+        D: shade(p.tunic, -22),
+        L: shade(p.tunic, 24),
+        // If carrying materials, show a wooden bundle (p) and rope (t)
+        p: p.carrying ? "#a87640" : "transparent",
+        d: p.carrying ? "#7a5228" : "transparent",
+        t: p.carrying ? "#5c3e20" : "transparent",
+      };
 
       for (let y = 0; y < SPRITE_H; y++) {
         const row = rows[y]!;
@@ -421,7 +536,7 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
           const ch = row[x]!;
           if (ch === ".") continue;
           const col = ink[ch];
-          if (!col) continue;
+          if (!col || col === "transparent") continue;
           const px = facing === 1 ? x : SPRITE_W - 1 - x;
           // Snap to whole device pixels. Without this a 12 px sprite spread
           // over a 3x screen picks up smoothing and the tunic bands.
@@ -434,7 +549,7 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
         }
       }
 
-      if (p.swim) {
+      if (p.swim || action === "swim") {
         ctx!.fillStyle = "rgba(90, 150, 220, 0.55)";
         ctx!.fillRect(Math.round(bx), Math.round(feet - 5 * unit),
           Math.round(w), Math.max(1, Math.round(3 * unit)));
@@ -444,7 +559,45 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
     }
   }
 
-  return { resize, draw, drawSky, drawPeople, palette };
+  // Placed scenery. Sprites are drawn at four pixels per world cell, the same
+  // density as the person, so a chair is chair-sized and a door is tall enough
+  // to walk through. Each pixel is snapped to whole device pixels, or thin
+  // detail picks up smoothing and smears.
+  function drawItems(items: readonly PlacedItemView[]): void {
+    if (items.length === 0) return;
+    const fit = Math.min(cssH / lastH, cssW / 40);
+    const offsetX = -camX * fit;
+    const offsetY = (cssH - lastH * fit) / 2;
+    const unit = fit / 4;
+
+    ctx!.save();
+    ctx!.imageSmoothingEnabled = false;
+    for (const item of items) {
+      const alpha = item.alpha ?? 1;
+      if (alpha <= 0) continue;
+      ctx!.globalAlpha = alpha;
+      const bx = offsetX + item.x * fit;
+      const by = offsetY + item.y * fit;
+      for (let y = 0; y < item.rows.length; y++) {
+        const row = item.rows[y]!;
+        for (let x = 0; x < row.length; x++) {
+          const ch = row[x]!;
+          if (ch === ".") continue;
+          const col = item.ink[ch];
+          if (!col) continue;
+          const x0 = Math.round((bx + x * unit) * dprScale) / dprScale;
+          const y0 = Math.round((by + y * unit) * dprScale) / dprScale;
+          const x1 = Math.round((bx + (x + 1) * unit) * dprScale) / dprScale;
+          const y1 = Math.round((by + (y + 1) * unit) * dprScale) / dprScale;
+          ctx!.fillStyle = col;
+          ctx!.fillRect(x0, y0, Math.max(1 / dprScale, x1 - x0), Math.max(1 / dprScale, y1 - y0));
+        }
+      }
+    }
+    ctx!.restore();
+  }
+
+  return { resize, draw, drawSky, drawPeople, drawItems, setCamera, visibleCols, palette };
 }
 
 /** Lighten (positive) or darken (negative) a #rrggbb colour by an amount. */
@@ -466,67 +619,433 @@ const SPRITE_W = 12;
 const SPRITE_H = 24;
 
 const SPRITE_INK: Readonly<Record<string, string>> = {
-  H: "#4a3529",
-  S: "#e0b48c",
-  s: "#b98a63",
-  E: "#2a1e18",
+  H: "#402c20",
+  h: "#5e4230",
+  j: "#7e5c44",
+  S: "#e4ba94",
+  s: "#c49470",
+  k: "#9c7050",
+  E: "#241a16",
+  e: "#f4f8fc",
+  n: "#5c6470",
   T: "#b8623c",
-  D: "#8e4629",
-  P: "#8a7550",
-  R: "#3f4a5c",
-  B: "#2f2620",
+  L: "#d6845c",
+  D: "#8a4428",
+  P: "#927c58",
+  p: "#705c3e",
+  Y: "#e8b848",
+  R: "#445066",
+  r: "#2e384a",
+  B: "#2a221c",
+  b: "#44362c",
+  W: "#b0824a",
+  w: "#845c30",
+  M: "#949eaa",
+  m: "#c4ceda",
 };
 
-const SPRITE_A: readonly string[] = [
-  "....HHHH....",
-  "...HHHHHH...",
-  "...HSSSSH...",
-  "...HSSESH...",
-  "...HSSSSH...",
-  "....SSSS....",
-  "....ssss....",
-  "...TTTTTT...",
-  "..TTTTTTTT..",
-  "..TTTTTTTT..",
-  "..TTTTTTTT..",
-  "..TTTTTTTT..",
-  "..TTTTTTTT..",
-  "..DTTTTTTD..",
-  "...TTTTTT...",
-  "...PPPPPP...",
+const SPRITE_IDLE: readonly string[] = [
+  "...hjjjjh...",
+  "..hHhhhhHh..",
+  "..HSSSSSSH..",
+  "..HSEsSESH..",
+  "..HSsnnsSH..",
+  "..HSSssSSH..",
+  "...kSSSSk...",
+  "....kkkk....",
+  "...LTTTTD...",
+  "..sLTTTTDs..",
+  "..sLTTTTDs..",
+  "..sDTTTTDs..",
+  "...DTTTTD...",
+  "...PPYPPP...",
+  "...pppppp...",
   "...RR..RR...",
   "...RR..RR...",
-  "...RR..RR...",
-  "...RR..RR...",
-  "...RR..RR...",
+  "...Rr..rR...",
+  "...Rr..rR...",
+  "...Rr..rR...",
+  "...bb..bb...",
   "...BB..BB...",
-  "...BB..BB...",
+  "............",
   "............",
 ];
 
-const SPRITE_B: readonly string[] = [
-  "....HHHH....",
-  "...HHHHHH...",
-  "...HSSSSH...",
-  "...HSSESH...",
-  "...HSSSSH...",
-  "....SSSS....",
-  "....ssss....",
-  "...TTTTTT...",
-  "..TTTTTTTT..",
-  "..TTTTTTTT..",
-  "..TTTTTTTT..",
-  "..TTTTTTTT..",
-  "..TTTTTTTT..",
-  "..DTTTTTTD..",
-  "...TTTTTT...",
-  "...PPPPPP...",
-  "..RR...RR...",
-  "..RR...RR...",
+const SPRITE_WALK_A: readonly string[] = [
+  "...hjjjjh...",
+  "..hHhhhhHh..",
+  "..HSSSSSSH..",
+  "..HSEsSESH..",
+  "..HSsnnsSH..",
+  "..HSSssSSH..",
+  "...kSSSSk...",
+  "....kkkk....",
+  "...LTTTTD...",
+  "..sLTTTTDs..",
+  "..sLTTTTD...",
+  "...DTTTTDs..",
+  "...DTTTTDs..",
+  "...PPYPPP...",
+  "...pppppp...",
+  "...RRRRRR...",
   "..RR....RR..",
-  "..RR....RR..",
-  "..BB....BB..",
-  "..BB....BB..",
+  "..Rr....rR..",
+  ".Rr......rR.",
+  ".Rr......rR.",
+  ".bb......bb.",
+  ".BB......BB.",
   "............",
   "............",
 ];
+
+const SPRITE_WALK_B: readonly string[] = [
+  "...hjjjjh...",
+  "..hHhhhhHh..",
+  "..HSSSSSSH..",
+  "..HSEsSESH..",
+  "..HSsnnsSH..",
+  "..HSSssSSH..",
+  "...kSSSSk...",
+  "....kkkk....",
+  "...LTTTTD...",
+  "..sLTTTTDs..",
+  "..sLTTTTDs..",
+  "..sDTTTTDs..",
+  "...DTTTTD...",
+  "...PPYPPP...",
+  "...pppppp...",
+  "...RR..RR...",
+  "...RR..RR...",
+  "...Rr..rR...",
+  "...Rr..rR...",
+  "...Rr..rR...",
+  "...bb..bb...",
+  "...BB..BB...",
+  "............",
+  "............",
+];
+
+const SPRITE_WALK_C: readonly string[] = [
+  "...hjjjjh...",
+  "..hHhhhhHh..",
+  "..HSSSSSSH..",
+  "..HSEsSESH..",
+  "..HSsnnsSH..",
+  "..HSSssSSH..",
+  "...kSSSSk...",
+  "....kkkk....",
+  "...LTTTTD...",
+  "..sLTTTTDs..",
+  "...LTTTTDs..",
+  "..sDTTTTD...",
+  "..sDTTTTD...",
+  "...PPYPPP...",
+  "...pppppp...",
+  "...RRRRRR...",
+  "..RR....RR..",
+  "..Rr....rR..",
+  ".Rr......rR.",
+  ".Rr......rR.",
+  ".bb......bb.",
+  ".BB......BB.",
+  "............",
+  "............",
+];
+
+const SPRITE_WALK_D: readonly string[] = [
+  "...hjjjjh...",
+  "..hHhhhhHh..",
+  "..HSSSSSSH..",
+  "..HSEsSESH..",
+  "..HSsnnsSH..",
+  "..HSSssSSH..",
+  "...kSSSSk...",
+  "....kkkk....",
+  "...LTTTTD...",
+  "..sLTTTTDs..",
+  "..sLTTTTDs..",
+  "..sDTTTTDs..",
+  "...DTTTTD...",
+  "...PPYPPP...",
+  "...pppppp...",
+  "...RR..RR...",
+  "...RR..RR...",
+  "...Rr..rR...",
+  "...Rr..rR...",
+  "...Rr..rR...",
+  "...bb..bb...",
+  "...BB..BB...",
+  "............",
+  "............",
+];
+
+const SPRITE_FALL_A: readonly string[] = [
+  "...hjjjjh...",
+  "..hHhhhhHh..",
+  "..HSSSSSSH..",
+  "..HSEsSESH..",
+  "..HSsnnsSH..",
+  "..HSSssSSH..",
+  "...kSSSSk...",
+  "....kkkk....",
+  ".s.LTTTTD.s.",
+  ".s.LTTTTD.s.",
+  "...DTTTTD...",
+  "...DTTTTD...",
+  "...DTTTTD...",
+  "...PPYPPP...",
+  "...pppppp...",
+  "...RRRRRR...",
+  "..RR....RR..",
+  "..Rr....rR..",
+  ".Rr......rR.",
+  ".bb......bb.",
+  ".BB......BB.",
+  "............",
+  "............",
+  "............",
+];
+
+const SPRITE_FALL_B: readonly string[] = [
+  "...hjjjjh...",
+  "..hHhhhhHh..",
+  "..HSSSSSSH..",
+  "..HSEsSESH..",
+  "..HSsnnsSH..",
+  "..HSSssSSH..",
+  "...kSSSSk...",
+  "....kkkk....",
+  "s..LTTTTD..s",
+  "s..LTTTTD..s",
+  "...DTTTTD...",
+  "...DTTTTD...",
+  "...DTTTTD...",
+  "...PPYPPP...",
+  "...pppppp...",
+  "...RRRRRR...",
+  "...RR..RR...",
+  "...Rr..rR...",
+  "...bb..bb...",
+  "...BB..BB...",
+  "............",
+  "............",
+  "............",
+  "............",
+];
+
+const SPRITE_CLIMB_A: readonly string[] = [
+  "...hjjjjh...",
+  "..hHhhhhHh..",
+  "..HSSSSSSH..",
+  "..HSEsSESH..",
+  "..HSsnnsSH..",
+  "..HSSssSSH..",
+  "...kSSSSk...",
+  "....kkkk....",
+  "...LTTTTD.s.",
+  "..sLTTTTD.s.",
+  "..sLTTTTD...",
+  "...DTTTTD...",
+  "...DTTTTD...",
+  "...PPYPPP...",
+  "...pppppp...",
+  "...RRRRRR...",
+  "..RR....RR..",
+  "..Rr....rR..",
+  ".bb......bb.",
+  ".BB.........",
+  "............",
+  "............",
+  "............",
+  "............",
+];
+
+const SPRITE_CLIMB_B: readonly string[] = [
+  "...hjjjjh...",
+  "..hHhhhhHh..",
+  "..HSSSSSSH..",
+  "..HSEsSESH..",
+  "..HSsnnsSH..",
+  "..HSSssSSH..",
+  "...kSSSSk...",
+  "....kkkk....",
+  ".s.LTTTTD...",
+  ".s.LTTTTDs..",
+  "...LTTTTDs..",
+  "...DTTTTD...",
+  "...DTTTTD...",
+  "...PPYPPP...",
+  "...pppppp...",
+  "...RRRRRR...",
+  "..RR....RR..",
+  "..Rr....rR..",
+  ".........bb.",
+  ".BB......BB.",
+  "............",
+  "............",
+  "............",
+  "............",
+];
+
+const SPRITE_MINE_UP: readonly string[] = [
+  "....hjjjjhMm",
+  "...hHhhhhHM.",
+  "...HSSSSSSW.",
+  "...HSEsSESW.",
+  "...HSsnnsW..",
+  "...HSSssW...",
+  "...kSSSSk...",
+  "....kkkk....",
+  "...LTTTTD.s.",
+  "..sLTTTTD.s.",
+  "..sLTTTTD...",
+  "...DTTTTD...",
+  "...DTTTTD...",
+  "...PPYPPP...",
+  "...pppppp...",
+  "...RR..RR...",
+  "...RR..RR...",
+  "...Rr..rR...",
+  "...Rr..rR...",
+  "...Rr..rR...",
+  "...bb..bb...",
+  "...BB..BB...",
+  "............",
+  "............",
+];
+
+const SPRITE_MINE_DOWN: readonly string[] = [
+  "...hjjjjh...",
+  "..hHhhhhHh..",
+  "..HSSSSSSH..",
+  "..HSEsSESH..",
+  "..HSsnnsSH..",
+  "..HSSssSSH..",
+  "...kSSSSk...",
+  "....kkkk....",
+  "..sLTTTTDsW.",
+  "..sLTTTTDsW.",
+  "..sDTTTTDsMm",
+  "...DTTTTD.nM",
+  "...DTTTTDs..",
+  "...PPYPPP...",
+  "...pppppp...",
+  "...RR..RR...",
+  "...RR..RR...",
+  "...Rr..rR...",
+  "...Rr..rR...",
+  "...Rr..rR...",
+  "...bb..bb...",
+  "...BB..BB...",
+  "............",
+  "............",
+];
+
+const SPRITE_BUILD_UP: readonly string[] = [
+  "....hjjjjhMm",
+  "...hHhhhhHM.",
+  "...HSSSSSSW.",
+  "...HSEsSESW.",
+  "...HSsnnsW..",
+  "...HSSssW...",
+  "...kSSSSk...",
+  "....kkkk....",
+  "...LTTTTD.s.",
+  "..sLTTTTD.s.",
+  "..sLTTTTD...",
+  "...DTTTTD...",
+  "...DTTTTD...",
+  "...PPYPPP...",
+  "...pppppp...",
+  "...RR..RR...",
+  "...RR..RR...",
+  "...Rr..rR...",
+  "...Rr..rR...",
+  "...Rr..rR...",
+  "...bb..bb...",
+  "...BB..BB...",
+  "............",
+  "............",
+];
+
+const SPRITE_BUILD_DOWN: readonly string[] = [
+  "...hjjjjh...",
+  "..hHhhhhHh..",
+  "..HSSSSSSH..",
+  "..HSEsSESH..",
+  "..HSsnnsSH..",
+  "..HSSssSSH..",
+  "...kSSSSk...",
+  "....kkkk....",
+  "..sLTTTTDsW.",
+  "..sLTTTTDsW.",
+  "..sDTTTTDsMM",
+  "...DTTTTD.mM",
+  "...DTTTTDs..",
+  "...PPYPPP...",
+  "...pppppp...",
+  "...RR..RR...",
+  "...RR..RR...",
+  "...Rr..rR...",
+  "...Rr..rR...",
+  "...Rr..rR...",
+  "...bb..bb...",
+  "...BB..BB...",
+  "............",
+  "............",
+];
+
+const SPRITE_SWIM_A: readonly string[] = [
+  "...hjjjjh...",
+  "..hHhhhhHh..",
+  "..HSSSSSSH..",
+  "..HSEsSESH..",
+  "..HSsnnsSH..",
+  "..HSSssSSH..",
+  "...kSSSSk...",
+  "....kkkk....",
+  "s..LTTTTD..s",
+  "s..LTTTTD..s",
+  "...DTTTTD...",
+  "...DTTTTD...",
+  "...DTTTTD...",
+  "...PPYPPP...",
+  "...pppppp...",
+  "...RRRRRR...",
+  "..RR....RR..",
+  "..bb....bb..",
+  "..BB....BB..",
+  "............",
+  "............",
+  "............",
+  "............",
+  "............",
+];
+
+const SPRITE_SWIM_B: readonly string[] = [
+  "...hjjjjh...",
+  "..hHhhhhHh..",
+  "..HSSSSSSH..",
+  "..HSEsSESH..",
+  "..HSsnnsSH..",
+  "..HSSssSSH..",
+  "...kSSSSk...",
+  "....kkkk....",
+  ".s.LTTTTD.s.",
+  ".s.LTTTTD.s.",
+  "...DTTTTD...",
+  "...DTTTTD...",
+  "...DTTTTD...",
+  "...PPYPPP...",
+  "...pppppp...",
+  "...RR..RR...",
+  "...RR..RR...",
+  "...bb..bb...",
+  "...BB..BB...",
+  "............",
+  "............",
+  "............",
+  "............",
+  "............",
+];
+

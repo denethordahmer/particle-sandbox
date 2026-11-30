@@ -15,6 +15,7 @@ export const MATERIAL_NAMES = [
   "Bomb", "Hydrogen", "Thermite", "Crystal",
   "Obsidian", "Quicklime", "Dry Ice", "Wax",
   "Gold", "Iron Ore", "Rust", "Sulphur",
+  "Plank", "Brick", "Timber", "Cut Stone",
 ] as const;
 
 export type MaterialName = (typeof MATERIAL_NAMES)[number];
@@ -109,6 +110,10 @@ const SPECS: Record<MaterialName, MaterialSpec> = {
   "Iron Ore": { cat: "metal", col: [138, 90, 60], state: "powder", dens: 5.0, melt: 2, acidvuln: 2, mob: 0.9, shatter: true },
   "Rust": { cat: "metal", col: [160, 82, 45], state: "powder", dens: 4.0, melt: 2, acidvuln: 2, mob: 0.9 },
   "Sulphur": { cat: "metal", col: [232, 212, 77], state: "powder", dens: 2.0, fuel: 2, acidvuln: 1, mob: 0.9 },
+  "Plank": { cat: "structure", col: [168, 118, 64], state: "solid", dens: 0.6, fuel: 2, acidvuln: 2, shatter: true },
+  "Brick": { cat: "structure", col: [158, 74, 58], state: "solid", dens: 1.9, acidvuln: 2, shatter: true },
+  "Timber": { cat: "structure", col: [104, 70, 38], state: "solid", dens: 0.7, fuel: 2, acidvuln: 2, shatter: true },
+  "Cut Stone": { cat: "structure", col: [138, 146, 158], state: "solid", dens: 2.7, melt: 2, acidvuln: 1, shatter: true },
 };
 
 // Defaults from the board's m() helper.
@@ -863,7 +868,7 @@ const EXPLICIT: readonly ExplicitEntry[] = [
 ];
 
 // The board adds Bomb-vs-shatterable pairs the E list did not cover.
-const AUTO_BOMB_SHATTER: readonly MaterialName[] = [];
+const AUTO_BOMB_SHATTER: readonly MaterialName[] = ["Stone", "Ice", "Glass", "Wood", "Clay", "Limestone", "Sand", "Gravel", "Coal", "Crystal", "Obsidian", "Iron Ore", "Plank", "Brick", "Timber", "Cut Stone"];
 
 function pairKey(a: MaterialName, b: MaterialName): string {
   return a < b ? `${a}|${b}` : `${b}|${a}`;
