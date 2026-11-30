@@ -11,6 +11,9 @@
 // scene fast.
 import { MATERIAL_NAMES, MATERIALS, type MaterialName } from "./materials";
 import { EMPTY, type World } from "./sim";
+import {
+  frameFor, inkFor, outfitForJob, PERSON_H, PERSON_W, type FrameId,
+} from "./personart";
 
 export interface Palette {
   readonly bg: readonly [number, number, number];
@@ -106,8 +109,14 @@ export interface PersonView {
   /** 1 alive, falling to 0 through the death puff. */
   readonly alive: number;
   readonly cause: string | null;
-  /** Tunic colour as a CSS colour. */
-  readonly tunic: string;
+  /** Skin colour as a CSS colour. */
+  readonly skin: string;
+  /** Hair colour as a CSS colour. */
+  readonly hair: string;
+  /** Which hairstyle, index into personart.HAIR_STYLES. */
+  readonly hairStyle: number;
+  /** Outfit id worn for the current job, from personart.OUTFITS. */
+  readonly outfit: string;
   /** Current action: idle, walk, fall, climb, mine, build, swim. */
   readonly action?: PersonAction;
   /** Ticks remaining on the current swing (mine/build). */
@@ -242,7 +251,7 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
 
   /** Recompute the cell scale and the visible column count. */
   function measure(world: World): { fit: number; offsetX: number; offsetY: number } {
-    const fit = Math.min(cssH / world.height, cssW / 40);
+    const fit = cellFit(cssW, cssH, world.height);
     colsOnScreen = Math.max(1, Math.floor(cssW / fit));
     const maxCam = Math.max(0, world.width - colsOnScreen);
     camX = Math.max(0, Math.min(maxCam, camX));
@@ -461,17 +470,17 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
     ctx!.restore();
   }
 
-  // Little people. The sprite is a pixel-art string grid, so the figure can be
-  // edited by eye without touching drawing code, and every pixel is a crisp
-  // block at any size. At 12 x 24 CSS px a person is about 3 cells wide and 6
-  // tall, which leaves room for doorways and furniture at a usable scale.
+  // Little people. Each one is built from three parts that change
+  // independently: skin and hair are fixed for life, the outfit follows the
+  // job. The parts are composed into a 12 x 20 sprite once and cached.
   function drawPeople(people: readonly PersonView[]): void {
     if (people.length === 0) return;
-    const fit = Math.min(cssH / lastH, cssW / 40);
+    const fit = cellFit(cssW, cssH, lastH);
     const offsetX = -camX * fit;
     const offsetY = (cssH - lastH * fit) / 2;
-    const h = PERSON_PX;
-    const w = Math.round((h * SPRITE_W) / SPRITE_H);
+    // A person is 5 cells tall, so their sprite scales with the cell grid.
+    const h = fit * 5;
+    const w = (fit * 5 * PERSON_W) / PERSON_H;
 
     for (const p of people) {
       const alpha = p.alive;
@@ -483,63 +492,41 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
       ctx!.globalAlpha = alpha;
       ctx!.imageSmoothingEnabled = false;
 
-      const unit = h / SPRITE_H;
+      const unit = h / PERSON_H;
       const bx = cx - w / 2;
       const by = feet - h;
       const facing = p.dir === 1 ? 1 : -1;
 
-      // Select sprite frame based on action and animation tick.
+      // Which composed frame to show.
       const action = p.action ?? (p.swim ? "swim" : p.walk > 0 ? "walk" : "idle");
-      let rows: readonly string[] = SPRITE_IDLE;
       const cycle = Math.floor(p.walk / 4) % 4;
       const timer = p.actionTimer ?? 0;
       const swingUp = timer > 6;
-
+      let frame: FrameId = "idle";
       switch (action) {
-        case "walk":
-          rows = cycle === 1 ? SPRITE_WALK_B : cycle === 3 ? SPRITE_WALK_D : cycle === 2 ? SPRITE_WALK_C : SPRITE_WALK_A;
-          break;
-        case "fall":
-          rows = cycle % 2 === 0 ? SPRITE_FALL_A : SPRITE_FALL_B;
-          break;
-        case "climb":
-          rows = cycle % 2 === 0 ? SPRITE_CLIMB_A : SPRITE_CLIMB_B;
-          break;
-        case "mine":
-          rows = swingUp ? SPRITE_MINE_UP : SPRITE_MINE_DOWN;
-          break;
-        case "build":
-          rows = swingUp ? SPRITE_BUILD_UP : SPRITE_BUILD_DOWN;
-          break;
-        case "swim":
-          rows = cycle % 2 === 0 ? SPRITE_SWIM_A : SPRITE_SWIM_B;
-          break;
-        default:
-          rows = SPRITE_IDLE;
-          break;
+        case "walk": frame = cycle === 1 ? "strideB" : cycle === 3 ? "strideD" : cycle === 2 ? "strideC" : "strideA"; break;
+        case "fall": frame = cycle % 2 === 0 ? "fallA" : "fallB"; break;
+        case "climb": frame = cycle % 2 === 0 ? "climbA" : "climbB"; break;
+        case "mine": frame = swingUp ? "mineUp" : "mineDown"; break;
+        case "build": frame = swingUp ? "buildUp" : "buildDown"; break;
+        case "swim": frame = cycle % 2 === 0 ? "swimA" : "swimB"; break;
+        default: frame = "idle"; break;
       }
 
-      const ink: Record<string, string> = {
-        ...SPRITE_INK,
-        T: p.tunic,
-        D: shade(p.tunic, -22),
-        L: shade(p.tunic, 24),
-        // If carrying materials, show a wooden bundle (p) and rope (t)
-        p: p.carrying ? "#a87640" : "transparent",
-        d: p.carrying ? "#7a5228" : "transparent",
-        t: p.carrying ? "#5c3e20" : "transparent",
-      };
+      const outfit = outfitForJob(p.outfit);
+      const rows = frameFor(outfit, p.hairStyle, outfit.id === "trapper" || outfit.id === "ranger",
+        outfit.id === "miner" ? frame : frame);
+      const ink = inkFor(outfit, p.skin, p.hair);
 
-      for (let y = 0; y < SPRITE_H; y++) {
+      for (let y = 0; y < PERSON_H; y++) {
         const row = rows[y]!;
-        for (let x = 0; x < SPRITE_W; x++) {
+        for (let x = 0; x < PERSON_W; x++) {
           const ch = row[x]!;
           if (ch === ".") continue;
           const col = ink[ch];
-          if (!col || col === "transparent") continue;
-          const px = facing === 1 ? x : SPRITE_W - 1 - x;
-          // Snap to whole device pixels. Without this a 12 px sprite spread
-          // over a 3x screen picks up smoothing and the tunic bands.
+          if (!col) continue;
+          const px = facing === 1 ? x : PERSON_W - 1 - x;
+          // Snap to whole device pixels, or a small sprite picks up smoothing.
           const x0 = Math.round((bx + px * unit) * dprScale) / dprScale;
           const y0 = Math.round((by + y * unit) * dprScale) / dprScale;
           const x1 = Math.round((bx + (px + 1) * unit) * dprScale) / dprScale;
@@ -565,7 +552,7 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
   // detail picks up smoothing and smears.
   function drawItems(items: readonly PlacedItemView[]): void {
     if (items.length === 0) return;
-    const fit = Math.min(cssH / lastH, cssW / 40);
+    const fit = cellFit(cssW, cssH, lastH);
     const offsetX = -camX * fit;
     const offsetY = (cssH - lastH * fit) / 2;
     const unit = fit / 4;
@@ -600,452 +587,16 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
   return { resize, draw, drawSky, drawPeople, drawItems, setCamera, visibleCols, palette };
 }
 
-/** Lighten (positive) or darken (negative) a #rrggbb colour by an amount. */
-function shade(hex: string, amount: number): string {
-  const n = parseInt(hex.slice(1), 16);
-  const clamp = (v: number): number => Math.max(0, Math.min(255, v));
-  const r = clamp(((n >> 16) & 255) + amount);
-  const g = clamp(((n >> 8) & 255) + amount);
-  const b = clamp((n & 255) + amount);
-  return `#${((r << 16) | (g << 8) | b).toString(16).padStart(6, "0")}`;
+/**
+ * Cell size in CSS pixels.
+ *
+ * The limit on 40 columns is what keeps cells big enough to see on a narrow
+ * phone. It must be the only place this is decided: tapping maps a point back
+ * to a cell with the same maths, and if the two disagree the brush lands away
+ * from the finger.
+ */
+export function cellFit(cssW: number, cssH: number, worldH: number): number {
+  return Math.min(cssH / worldH, cssW / 40);
 }
 
-/** On-screen height of a person in CSS px. */
-const PERSON_PX = 24;
-
-// A 12 x 24 person. H hair, S skin, E eye, T tunic, D dark tunic, P satchel,
-// R trousers, B boot. Two frames, A standing, B mid-stride.
-const SPRITE_W = 12;
-const SPRITE_H = 24;
-
-const SPRITE_INK: Readonly<Record<string, string>> = {
-  H: "#402c20",
-  h: "#5e4230",
-  j: "#7e5c44",
-  S: "#e4ba94",
-  s: "#c49470",
-  k: "#9c7050",
-  E: "#241a16",
-  e: "#f4f8fc",
-  n: "#5c6470",
-  T: "#b8623c",
-  L: "#d6845c",
-  D: "#8a4428",
-  P: "#927c58",
-  p: "#705c3e",
-  Y: "#e8b848",
-  R: "#445066",
-  r: "#2e384a",
-  B: "#2a221c",
-  b: "#44362c",
-  W: "#b0824a",
-  w: "#845c30",
-  M: "#949eaa",
-  m: "#c4ceda",
-};
-
-const SPRITE_IDLE: readonly string[] = [
-  "...hjjjjh...",
-  "..hHhhhhHh..",
-  "..HSSSSSSH..",
-  "..HSEsSESH..",
-  "..HSsnnsSH..",
-  "..HSSssSSH..",
-  "...kSSSSk...",
-  "....kkkk....",
-  "...LTTTTD...",
-  "..sLTTTTDs..",
-  "..sLTTTTDs..",
-  "..sDTTTTDs..",
-  "...DTTTTD...",
-  "...PPYPPP...",
-  "...pppppp...",
-  "...RR..RR...",
-  "...RR..RR...",
-  "...Rr..rR...",
-  "...Rr..rR...",
-  "...Rr..rR...",
-  "...bb..bb...",
-  "...BB..BB...",
-  "............",
-  "............",
-];
-
-const SPRITE_WALK_A: readonly string[] = [
-  "...hjjjjh...",
-  "..hHhhhhHh..",
-  "..HSSSSSSH..",
-  "..HSEsSESH..",
-  "..HSsnnsSH..",
-  "..HSSssSSH..",
-  "...kSSSSk...",
-  "....kkkk....",
-  "...LTTTTD...",
-  "..sLTTTTDs..",
-  "..sLTTTTD...",
-  "...DTTTTDs..",
-  "...DTTTTDs..",
-  "...PPYPPP...",
-  "...pppppp...",
-  "...RRRRRR...",
-  "..RR....RR..",
-  "..Rr....rR..",
-  ".Rr......rR.",
-  ".Rr......rR.",
-  ".bb......bb.",
-  ".BB......BB.",
-  "............",
-  "............",
-];
-
-const SPRITE_WALK_B: readonly string[] = [
-  "...hjjjjh...",
-  "..hHhhhhHh..",
-  "..HSSSSSSH..",
-  "..HSEsSESH..",
-  "..HSsnnsSH..",
-  "..HSSssSSH..",
-  "...kSSSSk...",
-  "....kkkk....",
-  "...LTTTTD...",
-  "..sLTTTTDs..",
-  "..sLTTTTDs..",
-  "..sDTTTTDs..",
-  "...DTTTTD...",
-  "...PPYPPP...",
-  "...pppppp...",
-  "...RR..RR...",
-  "...RR..RR...",
-  "...Rr..rR...",
-  "...Rr..rR...",
-  "...Rr..rR...",
-  "...bb..bb...",
-  "...BB..BB...",
-  "............",
-  "............",
-];
-
-const SPRITE_WALK_C: readonly string[] = [
-  "...hjjjjh...",
-  "..hHhhhhHh..",
-  "..HSSSSSSH..",
-  "..HSEsSESH..",
-  "..HSsnnsSH..",
-  "..HSSssSSH..",
-  "...kSSSSk...",
-  "....kkkk....",
-  "...LTTTTD...",
-  "..sLTTTTDs..",
-  "...LTTTTDs..",
-  "..sDTTTTD...",
-  "..sDTTTTD...",
-  "...PPYPPP...",
-  "...pppppp...",
-  "...RRRRRR...",
-  "..RR....RR..",
-  "..Rr....rR..",
-  ".Rr......rR.",
-  ".Rr......rR.",
-  ".bb......bb.",
-  ".BB......BB.",
-  "............",
-  "............",
-];
-
-const SPRITE_WALK_D: readonly string[] = [
-  "...hjjjjh...",
-  "..hHhhhhHh..",
-  "..HSSSSSSH..",
-  "..HSEsSESH..",
-  "..HSsnnsSH..",
-  "..HSSssSSH..",
-  "...kSSSSk...",
-  "....kkkk....",
-  "...LTTTTD...",
-  "..sLTTTTDs..",
-  "..sLTTTTDs..",
-  "..sDTTTTDs..",
-  "...DTTTTD...",
-  "...PPYPPP...",
-  "...pppppp...",
-  "...RR..RR...",
-  "...RR..RR...",
-  "...Rr..rR...",
-  "...Rr..rR...",
-  "...Rr..rR...",
-  "...bb..bb...",
-  "...BB..BB...",
-  "............",
-  "............",
-];
-
-const SPRITE_FALL_A: readonly string[] = [
-  "...hjjjjh...",
-  "..hHhhhhHh..",
-  "..HSSSSSSH..",
-  "..HSEsSESH..",
-  "..HSsnnsSH..",
-  "..HSSssSSH..",
-  "...kSSSSk...",
-  "....kkkk....",
-  ".s.LTTTTD.s.",
-  ".s.LTTTTD.s.",
-  "...DTTTTD...",
-  "...DTTTTD...",
-  "...DTTTTD...",
-  "...PPYPPP...",
-  "...pppppp...",
-  "...RRRRRR...",
-  "..RR....RR..",
-  "..Rr....rR..",
-  ".Rr......rR.",
-  ".bb......bb.",
-  ".BB......BB.",
-  "............",
-  "............",
-  "............",
-];
-
-const SPRITE_FALL_B: readonly string[] = [
-  "...hjjjjh...",
-  "..hHhhhhHh..",
-  "..HSSSSSSH..",
-  "..HSEsSESH..",
-  "..HSsnnsSH..",
-  "..HSSssSSH..",
-  "...kSSSSk...",
-  "....kkkk....",
-  "s..LTTTTD..s",
-  "s..LTTTTD..s",
-  "...DTTTTD...",
-  "...DTTTTD...",
-  "...DTTTTD...",
-  "...PPYPPP...",
-  "...pppppp...",
-  "...RRRRRR...",
-  "...RR..RR...",
-  "...Rr..rR...",
-  "...bb..bb...",
-  "...BB..BB...",
-  "............",
-  "............",
-  "............",
-  "............",
-];
-
-const SPRITE_CLIMB_A: readonly string[] = [
-  "...hjjjjh...",
-  "..hHhhhhHh..",
-  "..HSSSSSSH..",
-  "..HSEsSESH..",
-  "..HSsnnsSH..",
-  "..HSSssSSH..",
-  "...kSSSSk...",
-  "....kkkk....",
-  "...LTTTTD.s.",
-  "..sLTTTTD.s.",
-  "..sLTTTTD...",
-  "...DTTTTD...",
-  "...DTTTTD...",
-  "...PPYPPP...",
-  "...pppppp...",
-  "...RRRRRR...",
-  "..RR....RR..",
-  "..Rr....rR..",
-  ".bb......bb.",
-  ".BB.........",
-  "............",
-  "............",
-  "............",
-  "............",
-];
-
-const SPRITE_CLIMB_B: readonly string[] = [
-  "...hjjjjh...",
-  "..hHhhhhHh..",
-  "..HSSSSSSH..",
-  "..HSEsSESH..",
-  "..HSsnnsSH..",
-  "..HSSssSSH..",
-  "...kSSSSk...",
-  "....kkkk....",
-  ".s.LTTTTD...",
-  ".s.LTTTTDs..",
-  "...LTTTTDs..",
-  "...DTTTTD...",
-  "...DTTTTD...",
-  "...PPYPPP...",
-  "...pppppp...",
-  "...RRRRRR...",
-  "..RR....RR..",
-  "..Rr....rR..",
-  ".........bb.",
-  ".BB......BB.",
-  "............",
-  "............",
-  "............",
-  "............",
-];
-
-const SPRITE_MINE_UP: readonly string[] = [
-  "....hjjjjhMm",
-  "...hHhhhhHM.",
-  "...HSSSSSSW.",
-  "...HSEsSESW.",
-  "...HSsnnsW..",
-  "...HSSssW...",
-  "...kSSSSk...",
-  "....kkkk....",
-  "...LTTTTD.s.",
-  "..sLTTTTD.s.",
-  "..sLTTTTD...",
-  "...DTTTTD...",
-  "...DTTTTD...",
-  "...PPYPPP...",
-  "...pppppp...",
-  "...RR..RR...",
-  "...RR..RR...",
-  "...Rr..rR...",
-  "...Rr..rR...",
-  "...Rr..rR...",
-  "...bb..bb...",
-  "...BB..BB...",
-  "............",
-  "............",
-];
-
-const SPRITE_MINE_DOWN: readonly string[] = [
-  "...hjjjjh...",
-  "..hHhhhhHh..",
-  "..HSSSSSSH..",
-  "..HSEsSESH..",
-  "..HSsnnsSH..",
-  "..HSSssSSH..",
-  "...kSSSSk...",
-  "....kkkk....",
-  "..sLTTTTDsW.",
-  "..sLTTTTDsW.",
-  "..sDTTTTDsMm",
-  "...DTTTTD.nM",
-  "...DTTTTDs..",
-  "...PPYPPP...",
-  "...pppppp...",
-  "...RR..RR...",
-  "...RR..RR...",
-  "...Rr..rR...",
-  "...Rr..rR...",
-  "...Rr..rR...",
-  "...bb..bb...",
-  "...BB..BB...",
-  "............",
-  "............",
-];
-
-const SPRITE_BUILD_UP: readonly string[] = [
-  "....hjjjjhMm",
-  "...hHhhhhHM.",
-  "...HSSSSSSW.",
-  "...HSEsSESW.",
-  "...HSsnnsW..",
-  "...HSSssW...",
-  "...kSSSSk...",
-  "....kkkk....",
-  "...LTTTTD.s.",
-  "..sLTTTTD.s.",
-  "..sLTTTTD...",
-  "...DTTTTD...",
-  "...DTTTTD...",
-  "...PPYPPP...",
-  "...pppppp...",
-  "...RR..RR...",
-  "...RR..RR...",
-  "...Rr..rR...",
-  "...Rr..rR...",
-  "...Rr..rR...",
-  "...bb..bb...",
-  "...BB..BB...",
-  "............",
-  "............",
-];
-
-const SPRITE_BUILD_DOWN: readonly string[] = [
-  "...hjjjjh...",
-  "..hHhhhhHh..",
-  "..HSSSSSSH..",
-  "..HSEsSESH..",
-  "..HSsnnsSH..",
-  "..HSSssSSH..",
-  "...kSSSSk...",
-  "....kkkk....",
-  "..sLTTTTDsW.",
-  "..sLTTTTDsW.",
-  "..sDTTTTDsMM",
-  "...DTTTTD.mM",
-  "...DTTTTDs..",
-  "...PPYPPP...",
-  "...pppppp...",
-  "...RR..RR...",
-  "...RR..RR...",
-  "...Rr..rR...",
-  "...Rr..rR...",
-  "...Rr..rR...",
-  "...bb..bb...",
-  "...BB..BB...",
-  "............",
-  "............",
-];
-
-const SPRITE_SWIM_A: readonly string[] = [
-  "...hjjjjh...",
-  "..hHhhhhHh..",
-  "..HSSSSSSH..",
-  "..HSEsSESH..",
-  "..HSsnnsSH..",
-  "..HSSssSSH..",
-  "...kSSSSk...",
-  "....kkkk....",
-  "s..LTTTTD..s",
-  "s..LTTTTD..s",
-  "...DTTTTD...",
-  "...DTTTTD...",
-  "...DTTTTD...",
-  "...PPYPPP...",
-  "...pppppp...",
-  "...RRRRRR...",
-  "..RR....RR..",
-  "..bb....bb..",
-  "..BB....BB..",
-  "............",
-  "............",
-  "............",
-  "............",
-  "............",
-];
-
-const SPRITE_SWIM_B: readonly string[] = [
-  "...hjjjjh...",
-  "..hHhhhhHh..",
-  "..HSSSSSSH..",
-  "..HSEsSESH..",
-  "..HSsnnsSH..",
-  "..HSSssSSH..",
-  "...kSSSSk...",
-  "....kkkk....",
-  ".s.LTTTTD.s.",
-  ".s.LTTTTD.s.",
-  "...DTTTTD...",
-  "...DTTTTD...",
-  "...DTTTTD...",
-  "...PPYPPP...",
-  "...pppppp...",
-  "...RR..RR...",
-  "...RR..RR...",
-  "...bb..bb...",
-  "...BB..BB...",
-  "............",
-  "............",
-  "............",
-  "............",
-  "............",
-];
 

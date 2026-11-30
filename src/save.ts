@@ -18,12 +18,18 @@ interface SavedPerson {
   x: number;
   y: number;
   dir: 1 | -1;
+  /** Legacy tunic index, still read so old saves load. */
   tunic?: number;
+  skin?: number;
+  hairStyle?: number;
+  hairColour?: number;
 }
 
 /** A placed scenery item: an id from the art catalogue and a cell anchor. */
 interface SavedItem {
   id: string;
+  /** The colourway drawn, if the piece has several. */
+  variant?: string;
   x: number;
   y: number;
 }
@@ -80,7 +86,10 @@ function decode(runs: readonly number[], into: Uint8Array): void {
 
 export function saveWorld(
   world: World,
-  people: readonly { x: number; y: number; dir: 1 | -1; tunic: number }[],
+  people: readonly {
+    x: number; y: number; dir: 1 | -1;
+    tunic: number; skin: number; hairStyle: number; hairColour: number;
+  }[],
   weatherOn: boolean,
 ): boolean {
   try {
@@ -90,9 +99,10 @@ export function saveWorld(
       height: world.height,
       runs: encode(world.cells),
       back: encode(world.back),
-      items: world.items.map((it) => ({ id: it.id, x: it.x, y: it.y })),
+      items: world.items.map((it) => ({ id: it.id, variant: it.variant, x: it.x, y: it.y })),
       people: people.map((p) => ({
         x: +p.x.toFixed(2), y: +p.y.toFixed(2), dir: p.dir, tunic: p.tunic,
+        skin: p.skin, hairStyle: p.hairStyle, hairColour: p.hairColour,
       })),
       weather: weatherOn,
       savedAt: Date.now(),
@@ -140,7 +150,12 @@ export function loadWorld(): LoadResult | null {
       for (const it of record.items) {
         if (!it || typeof it.id !== "string") continue;
         if (!Number.isFinite(it.x) || !Number.isFinite(it.y)) continue;
-        world.items.push({ id: it.id, x: Math.trunc(it.x), y: Math.trunc(it.y) });
+        world.items.push({
+          id: it.id,
+          variant: typeof it.variant === "string" ? it.variant : undefined,
+          x: Math.trunc(it.x),
+          y: Math.trunc(it.y),
+        });
       }
     }
     return { world, people: record.people, weather: record.weather === true };

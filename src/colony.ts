@@ -15,7 +15,9 @@
 import { getCell, type World } from "./sim";
 import type { Person } from "./people";
 import { HOUSE_IDS, STAMP_BY_ID, type Stamp } from "./stamps";
-import { allowedWork } from "./behaviour";
+import { allowedWork, BRIDGE_AFTER_HOUSES } from "./behaviour";
+import { findBridge, bridgeStamp } from "./bridges";
+import { planPath, pathStamp } from "./paths";
 import { findSite } from "./placement";
 import { createWorker, type BuildOrder } from "./work";
 
@@ -33,12 +35,16 @@ export interface Colony {
   readonly built: Map<string, number>;
   /** Sites claimed by a person, so two people do not pick the same spot. */
   claims: Claim[];
-  /** The next thing the settlement wants. */
-  planIndex: number;
+  /** Bridges standing, counted apart from houses. */
+  bridges: number;
+  /** Paths laid between houses. */
+  paths: number;
+  /** Where finished houses actually stand, so paths have a real destination. */
+  houses: { x: number; y: number }[];
 }
 
 export function createColony(): Colony {
-  return { built: new Map(), claims: [], planIndex: 0 };
+  return { built: new Map(), claims: [], bridges: 0, paths: 0, houses: [] };
 }
 
 /** Houses already standing, used by the placement rules. */
@@ -65,15 +71,24 @@ export function think(
 ): boolean {
   if (person.work?.order && !person.work.order.done) return false; // already busy
   if (person.work?.order?.done) {
-    // A finished build joins the settlement.
+    // A finished build joins the settlement. A bridge is counted on its own
+    // tally, so it never reads as a house, but it still frees the site claim.
     const id = person.work.order.stamp.id;
-    colony.built.set(id, (colony.built.get(id) ?? 0) + 1);
+    if (id === "bridge") colony.bridges += 1;
+    else if (id === "path") colony.paths += 1;
+    else {
+      colony.built.set(id, (colony.built.get(id) ?? 0) + 1);
+      if (HOUSE_IDS.has(id)) {
+        colony.houses.push({ x: person.work.order.x, y: person.work.order.y });
+      }
+    }
     colony.claims = colony.claims.filter((c) => c !== claimOf(person.work!.order!));
     person.work.order = null;
   }
 
   // Rules 2 and 3: ask the instruction sheet what may be started now.
   const offered = allowedWork(colony.built);
+
   // Rule 2: one builder per site. A crowd spreads over the pieces the plan
   // still wants, and when every wanted piece is claimed a person joins the
   // least crowded one. Each candidate is tried until one has a usable site,
@@ -85,6 +100,43 @@ export function think(
     return aFree - bFree || busyOf(a.id) - busyOf(b.id);
   });
   const taken = colony.claims.map((c) => ({ x: c.x, y: c.y, r: STAMP_BY_ID.get(c.stampId)?.w ?? 4 }));
+
+  // Rule 10: a crossing comes before comforts. One bridge at a time, and
+  // only when there is water or hazard within reach to cross.
+  const houses = [...colony.built].reduce((n, [id, c]) => n + (HOUSE_IDS.has(id) ? c : 0), 0);
+  if (houses >= BRIDGE_AFTER_HOUSES && colony.bridges < 1
+    && !colony.claims.some((c) => c.stampId === "bridge")) {
+    const plan = findBridge(w, person.x, SITE_RADIUS, taken);
+    if (plan) {
+      const stamp = bridgeStamp(plan);
+      if (!person.work) person.work = createWorker();
+      person.work.order = { stamp, x: plan.x, y: plan.y, next: 0, done: false, levelDone: true };
+      person.work.job = { kind: "build", stampId: "bridge", x: plan.x, y: plan.y };
+      person.work.patience = 0;
+      colony.claims.push({ stampId: "bridge", x: plan.x, y: plan.y });
+      return true;
+    }
+  }
+
+  // Rule 11: join the houses up. Once two stand, a path is laid between them
+  // before any further comfort. One path at a time, and it must have solid
+  // ground the whole way (a gap is a bridge's job).
+  if (colony.built.size > 0 && !colony.claims.some((c) => c.stampId === "path")) {
+    const anchors = colony.houses;
+    for (let i = 0; i < anchors.length; i++) {
+      for (let j = i + 1; j < anchors.length; j++) {
+        const plan = planPath(w, anchors[i]!.x, anchors[j]!.x);
+        if (!plan) continue;
+        const stamp = pathStamp(plan);
+        if (!person.work) person.work = createWorker();
+        person.work.order = { stamp, x: plan.x, y: plan.y, next: 0, done: false, levelDone: true };
+        person.work.job = { kind: "build", stampId: "path", x: plan.x, y: plan.y };
+        person.work.patience = 0;
+        colony.claims.push({ stampId: "path", x: plan.x, y: plan.y });
+        return true;
+      }
+    }
+  }
 
   let wanted: Stamp | null = null;
   let site: { x: number; y: number } | null = null;

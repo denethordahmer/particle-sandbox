@@ -76,6 +76,17 @@ const RULES: Readonly<Record<string, Rule>> = {
   clock: { site: "indoor", minFlat: 3, lift: 0 },
   bucket: { site: "indoor", minFlat: 2, lift: 0 },
 
+  // Plants grow outdoors, with room overhead and their feet on soil.
+  tree_small: { site: "outdoor", minFlat: 3, lift: 0 },
+  tree_pine: { site: "outdoor", minFlat: 3, lift: 0 },
+  tree_big: { site: "outdoor", minFlat: 4, lift: 0 },
+  bush: { site: "outdoor", minFlat: 2, lift: 0 },
+  flowers: { site: "outdoor", minFlat: 3, lift: 0 },
+  grass: { site: "outdoor", minFlat: 2, lift: 0 },
+  reeds: { site: "outdoor", minFlat: 2, lift: 0 },
+  mushroom: { site: "outdoor", minFlat: 2, lift: 0 },
+  crop: { site: "outdoor", minFlat: 3, lift: 0 },
+
   // Wall pieces hang at head height; they need a wall beside the spot.
   shelf_wall: { site: "indoor", minFlat: 4, lift: 0 },
   torch: { site: "indoor", minFlat: 2, lift: 0 },

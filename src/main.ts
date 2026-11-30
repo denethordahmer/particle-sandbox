@@ -18,14 +18,15 @@ import { ITEMS, ITEM_INK } from "./art";
 import { placeItem, removeItemsAt } from "./items";
 import { generateWorld, THEMES, type WorldTheme } from "./worlds";
 import { forgetWorld, loadWorld, saveWorld } from "./save";
-import { createRenderer, worldSizeFor, type PersonView, type PlacedItemView, type Renderer, type WorldSpan } from "./render";
+import { cellFit, createRenderer, worldSizeFor, type PersonView, type PlacedItemView, type Renderer, type WorldSpan } from "./render";
 import { createMusic, type Music, type MusicStatus } from "./music";
 import { CLEAR, clearWeather, stepWeather, type Weather } from "./weather";
 import {
-  addPerson, clearPeople, createPeople, restorePerson, stepPeople, TUNICS,
+  addPerson, clearPeople, createPeople, jobOf, restorePerson, stepPeople,
   type People,
 } from "./people";
 import { createColony, pruneClaims, think, type Colony } from "./colony";
+import { HAIRS, SKINS } from "./personart";
 import { createWorker, stepWorker } from "./work";
 
 /** Aim for roughly this many cells across the short edge of the screen. */
@@ -148,16 +149,30 @@ function resizeWorld(next: { width: number; height: number }): void {
   world = nextWorld;
 }
 
-/** Scale from world cells to CSS pixels, and the centring offsets. */
+/**
+ * Left edge of the view in cells; the stage is panned horizontally.
+ * Declared here, above the mapping, so tapping and drawing agree.
+ */
+let cameraX = 0;
+
+/**
+ * Scale from world cells to CSS pixels, and the offset of the visible window.
+ * This must match the renderer's own `measure()` exactly: it uses the cell
+ * size fixed by the short screen edge (so cells stay square and the world is
+ * taller than the screen), and the camera pans across the extra width. Tapping
+ * with a different scale than drawing lands the brush somewhere else.
+ */
 function viewFit(cssWidth: number, cssHeight: number): {
   fit: number;
   offsetX: number;
   offsetY: number;
 } {
-  const fit = Math.min(cssWidth / world.width, cssHeight / world.height);
+  // The one cell size the renderer uses, so a tap lands on the cell under the
+  // finger. Asking the renderer keeps the two from drifting apart again.
+  const fit = cellFit(cssWidth, cssHeight, world.height);
   return {
     fit,
-    offsetX: (cssWidth - world.width * fit) / 2,
+    offsetX: -cameraX * fit,
     offsetY: (cssHeight - world.height * fit) / 2,
   };
 }
@@ -265,6 +280,9 @@ function itemThumb(id: string): HTMLCanvasElement {
 /** The scenery catalogue, as chips with a picture of the piece. */
 function buildItemChips(frag: DocumentFragment): void {
   for (const def of ITEMS) {
+    // Colourways are chosen at random when placed, so the picker lists the
+    // base piece once.
+    if (def.variantOf) continue;
     const chip = document.createElement("button");
     chip.type = "button";
     chip.className = "chip";
@@ -330,6 +348,36 @@ function selectMaterial(name: MaterialName): void {
 
 let painting = false;
 let lastPoint: { x: number; y: number } | null = null;
+
+/**
+ * Touch panning. One finger pours, which is the heart of the toy, so the
+ * camera is moved with two: hold a finger down and drag a second one sideways
+ * to look along the world. A second finger also cancels any pour in progress
+ * so the world does not get painted while the player is only looking around.
+ */
+const touches = new Map<number, { x: number; y: number }>();
+let panLast: { x: number; y: number } | null = null;
+
+/**
+ * Take the pointer, so a drag that leaves the canvas keeps painting.
+ * setPointerCapture throws when the pointer is no longer active (a fast
+ * flick, or a synthetic event); that must not abort the paint itself.
+ */
+function capture(e: PointerEvent): void {
+  try {
+    canvas.setPointerCapture(e.pointerId);
+  } catch {
+    // The pointer has already gone: nothing to capture.
+  }
+}
+
+function panBy(dxPx: number): void {
+  const rect = canvas.getBoundingClientRect();
+  const { fit } = viewFit(rect.width, rect.height);
+  const cols = renderer.visibleCols();
+  const maxCam = Math.max(0, world.width - cols);
+  cameraX = Math.max(0, Math.min(maxCam, cameraX - dxPx / fit));
+}
 
 function toCell(clientX: number, clientY: number): { x: number; y: number } | null {
   const rect = canvas.getBoundingClientRect();
@@ -437,6 +485,16 @@ canvas.addEventListener("pointerdown", (e) => {
     dismissTitle();
     return;
   }
+  touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (touches.size >= 2) {
+    // A second finger means "look", not "pour".
+    painting = false;
+    lastPoint = null;
+    hideRing();
+    panLast = averageTouch();
+    capture(e);
+    return;
+  }
   // The options sheet floats over the sandbox; the tap that dismisses it
   // should not also drop a blob of material where the user aimed.
   if (!optionsEl.hidden) {
@@ -446,12 +504,20 @@ canvas.addEventListener("pointerdown", (e) => {
   e.preventDefault();
   painting = true;
   lastPoint = null;
-  canvas.setPointerCapture(e.pointerId);
+  capture(e);
   moveRing(e.clientX, e.clientY);
   paintStroke(e.clientX, e.clientY);
 });
 
 canvas.addEventListener("pointermove", (e) => {
+  if (touches.has(e.pointerId)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (touches.size >= 2) {
+    const now = averageTouch();
+    if (panLast && now) panBy(now.x - panLast.x);
+    panLast = now;
+    hideRing();
+    return;
+  }
   if (e.pointerType === "mouse" && !painting) {
     moveRing(e.clientX, e.clientY);
   }
@@ -464,10 +530,21 @@ canvas.addEventListener("pointermove", (e) => {
 canvas.addEventListener("pointerleave", hideRing);
 
 function endStroke(e: PointerEvent): void {
+  touches.delete(e.pointerId);
+  if (touches.size < 2) panLast = null;
+  if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
   if (!painting) return;
   painting = false;
   lastPoint = null;
-  if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+}
+
+/** Centre of the fingers down on the canvas, for two-finger panning. */
+function averageTouch(): { x: number; y: number } | null {
+  if (touches.size === 0) return null;
+  let x = 0;
+  let y = 0;
+  for (const t of touches.values()) { x += t.x; y += t.y; }
+  return { x: x / touches.size, y: y / touches.size };
 }
 
 canvas.addEventListener("pointerup", (e) => {
@@ -478,6 +555,32 @@ canvas.addEventListener("pointercancel", (e) => {
   endStroke(e);
   hideRing();
 });
+
+// A finger that lifts off the canvas, or off the screen, never sends a
+// pointerup here. If its place in the touch table is left behind, the next
+// one-finger drag looks like a two-finger pan and paints nothing, which is
+// exactly the "painting broke" feeling. Clear the table on anything that
+// means no finger is down any more.
+function clearTouches(): void {
+  touches.clear();
+  panLast = null;
+  painting = false;
+  lastPoint = null;
+}
+window.addEventListener("pointerup", (e) => {
+  touches.delete(e.pointerId);
+  if (touches.size < 2) panLast = null;
+  if (touches.size === 0) painting = false;
+});
+window.addEventListener("pointercancel", (e) => {
+  touches.delete(e.pointerId);
+  if (touches.size === 0) clearTouches();
+});
+window.addEventListener("blur", clearTouches);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) clearTouches();
+});
+
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
 // ---------------------------------------------------------------- controls
@@ -585,7 +688,7 @@ function restore(): void {
   }
   world = saved.world;
   for (const p of saved.people) {
-    restorePerson(people, p.x, p.y, p.dir, p.tunic ?? 0);
+    restorePerson(people, p.x, p.y, p.dir, p.tunic ?? 0, p);
   }
   weatherOn = saved.weather;
   renderWeather();
@@ -690,7 +793,10 @@ function peopleViews(): readonly PersonView[] {
       swim: p.swim,
       alive: p.cause === null ? 1 : Math.max(0, p.dead / 26),
       cause: p.cause,
-      tunic: TUNICS[p.tunic] ?? TUNICS[0]!,
+      skin: SKINS[p.skin] ?? SKINS[0]!,
+      hair: HAIRS[p.hairColour] ?? HAIRS[0]!,
+      hairStyle: p.hairStyle,
+      outfit: jobOf(p),
       action: p.action,
       actionTimer: p.actionTimer,
       carrying,
@@ -726,15 +832,12 @@ function stepColony(): void {
 function itemViews(): readonly PlacedItemView[] {
   const out: PlacedItemView[] = [];
   for (const it of world.items) {
-    const def = ITEMS.find((d) => d.id === it.id);
+    const def = ITEMS.find((d) => d.id === (it.variant ?? it.id));
     if (!def) continue;
     out.push({ x: it.x, y: it.y, rows: def.rows, ink: ITEM_INK });
   }
   return out;
 }
-
-/** Left edge of the view in cells; the stage scrolls this. */
-let cameraX = 0;
 
 let lastFrame = performance.now();
 let accumulator = 0;
@@ -841,8 +944,11 @@ declare global {
       savedAt: () => number | null;
       stampAt: (id: string, x: number, y: number) => boolean;
       placeItem: (id: string, x: number, y: number) => boolean;
-      items: () => { id: string; x: number; y: number }[];
+      items: () => { id: string; variant?: string; x: number; y: number }[];
       setCamera: (x: number) => void;
+      camera: () => number;
+      /** Cell a screen point maps to, the same maths the painter uses. */
+      cellAtPoint: (clientX: number, clientY: number) => { x: number; y: number } | null;
       stamps: () => { id: string; name: string; w: number; h: number }[];
     };
   }
@@ -883,6 +989,8 @@ window.__particle = {
   addPerson: (x, y) => { addPerson(people, x, y); },
   persist: () => persist(),
   setCamera: (x) => { cameraX = x; },
+  camera: () => cameraX,
+  cellAtPoint: (clientX, clientY) => toCell(clientX, clientY),
   stampAt: (id, x, y) => {
     const s = STAMP_BY_ID.get(id);
     if (!s) return false;
@@ -904,7 +1012,7 @@ window.__particle = {
     renderer.drawItems(itemViews());
     return ok;
   },
-  items: () => world.items.map((it) => ({ id: it.id, x: it.x, y: it.y })),
+  items: () => world.items.map((it) => ({ id: it.id, variant: it.variant, x: it.x, y: it.y })),
   stamps: () => STAMPS.map((s) => ({ id: s.id, name: s.name, w: s.w, h: s.h })),
   restore: () => { restore(); return true; },
   newWorld: (theme) => startNewWorld(theme as WorldTheme | undefined),

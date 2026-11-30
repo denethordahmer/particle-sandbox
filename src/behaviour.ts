@@ -34,12 +34,21 @@
  *
  * 9. NOTHING HAPPENS THAT A PERSON CANNOT SURVIVE. If a job would need a
  *    person to stand in something lethal, the job is refused.
+ *
+ * 10. CROSS THE WATER. Once a house stands, a crossing over the nearest water
+ *    or hazard is built before any comfort: a deck of planks at bank height.
+ *
+ * 11. JOIN THE HOUSES. Once two stand, a paved path is laid between them,
+ *    following the ground. A gap along the way is a bridge's job.
+ *
+ * 12. PLANT THINGS. A settlement with trees, bushes and flowers in it reads
+ *    as a home. Planting comes after the ornaments, outdoors, never indoors.
  */
 
 import { HOUSE_IDS } from "./stamps";
 
 /** Kinds of work a settlement offers, in priority order. */
-export type WorkKind = "house" | "furniture" | "ornament";
+export type WorkKind = "house" | "furniture" | "ornament" | "bridge" | "plant";
 
 /** Where a piece belongs, which decides whether the colony may offer it. */
 export interface CatalogueEntry {
@@ -68,6 +77,13 @@ export const PLAN: readonly CatalogueEntry[] = [
   { id: "bench", kind: "ornament" },
   { id: "rail", kind: "ornament" },
   { id: "firewood", kind: "ornament" },
+  { id: "tree_small", kind: "plant" },
+  { id: "bush", kind: "plant" },
+  { id: "flowers", kind: "plant" },
+  { id: "grass", kind: "plant" },
+  { id: "tree_big", kind: "plant" },
+  { id: "tree_pine", kind: "plant" },
+  { id: "crop", kind: "plant" },
   { id: "two_storey", kind: "house" },
   { id: "tower", kind: "house" },
   { id: "hall", kind: "house" },
@@ -75,6 +91,13 @@ export const PLAN: readonly CatalogueEntry[] = [
 
 /** How many houses must stand before the settlement furnishes them. */
 export const HOUSE_FIRST = 1;
+
+/**
+ * Rule 10: a settlement that cannot cross the river cannot grow. A bridge is
+ * offered as soon as one house stands, before the furniture, because it is
+ * what lets people reach the far side to gather.
+ */
+export const BRIDGE_AFTER_HOUSES = 1;
 
 /**
  * What a settlement is allowed to want next, given what it has.

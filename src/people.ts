@@ -3,6 +3,7 @@
 import { idOf, type World } from "./sim";
 import { MATERIAL_NAMES, MATERIALS } from "./materials";
 import type { Worker } from "./work";
+import { HAIRS, HAIR_STYLES, SKINS } from "./personart";
 
 export type PersonAction = "idle" | "walk" | "fall" | "climb" | "mine" | "build" | "swim";
 
@@ -31,11 +32,17 @@ export interface Person {
   /** What killed them, for the little puff colour. */
   cause: "lava" | "fire" | "acid" | "plasma" | "fall" | null;
   /**
-   * Index into TUNICS. Each person keeps one for life so a crowd reads as
-   * individuals. Roles will reuse this field: a miner's tunic is the miner
-   * colour, so nothing has to change when jobs arrive.
+   * Index into the legacy TUNICS list. Outfits now follow the job and the
+   * colours come from skin and hair; this is kept only so a save written
+   * before the outfit change still loads.
    */
   tunic: number;
+  /** Index into personart.SKINS, fixed for life. */
+  skin: number;
+  /** Hairstyle index, fixed for life. */
+  hairStyle: number;
+  /** Hair colour index, fixed for life. */
+  hairColour: number;
   /** What this person is doing and carrying. */
   work: Worker | null;
   /** Where they are trying to walk to, in cells, or null to just wander. */
@@ -52,8 +59,9 @@ export interface Person {
 }
 
 /**
- * Tunic colours, warm and earthy so they sit against stone and soil. Kept
- * small on purpose: eight is enough to tell people apart at 12 x 24 px.
+ * Legacy tunic colours, kept only so an older save can be loaded: the index
+ * is stored per person. New people take their colours from their skin and
+ * hair (src/personart.ts), which is what the renderer draws with now.
  */
 export const TUNICS: readonly string[] = [
   "#b8623c", // rust
@@ -68,6 +76,20 @@ export const TUNICS: readonly string[] = [
 
 export interface People {
   readonly list: Person[];
+  /** Random source for rolled appearance; seeded so worlds are repeatable. */
+  readonly random: () => number;
+}
+
+/** A small deterministic generator, so a world's people look the same twice. */
+function makeRandom(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 }
 
 const SPEED = 0.35;           // cells per tick, a stroll not a sprint
@@ -96,8 +118,8 @@ const SWIM_IDS: ReadonlySet<number> = new Set(
   ["Water", "Oil", "Tar"].map((n) => idOf(n as Parameters<typeof idOf>[0])),
 );
 
-export function createPeople(): People {
-  return { list: [] };
+export function createPeople(seed = 1): People {
+  return { list: [], random: makeRandom(seed) };
 }
 
 /** Pick a tunic colour that is not already in use, falling back to cycling. */
@@ -121,6 +143,9 @@ export function addPerson(p: People, x: number, y: number): boolean {
     dead: 0,
     cause: null,
     tunic: nextTunic(p),
+    skin: Math.floor(p.random() * SKINS.length),
+    hairStyle: Math.floor(p.random() * HAIR_STYLES.length),
+    hairColour: Math.floor(p.random() * HAIRS.length),
     work: null,
     target: null,
     blocked: 0,
@@ -135,11 +160,17 @@ export function addPerson(p: People, x: number, y: number): boolean {
 /** Restore a person at a remembered spot, keeping their facing. */
 export function restorePerson(
   p: People, x: number, y: number, dir: 1 | -1, tunic: number,
+  look?: { skin?: number; hairStyle?: number; hairColour?: number },
 ): boolean {
   if (p.list.length >= MAX_PEOPLE) return false;
   p.list.push({
     x, y, dir, walk: 0, grounded: false, swim: false, climbing: false, fallFrom: y, dead: 0, cause: null,
     tunic: Number.isFinite(tunic) ? Math.abs(Math.trunc(tunic)) % TUNICS.length : nextTunic(p),
+    // An older save has no appearance, so one is rolled now and kept. A newer
+    // save brings the person back looking exactly as they did.
+    skin: look?.skin ?? Math.floor(p.random() * SKINS.length),
+    hairStyle: look?.hairStyle ?? Math.floor(p.random() * HAIR_STYLES.length),
+    hairColour: look?.hairColour ?? Math.floor(p.random() * HAIRS.length),
     work: null,
     target: null,
     blocked: 0,
@@ -333,6 +364,21 @@ function isBuried(w: World, x: number, y: number): boolean {
   let filled = 0;
   for (let dy = 1; dy <= 3; dy++) if (solidAt(w, x, y - dy)) filled++;
   return filled >= 2;
+}
+
+/**
+ * The job this person is dressed for. Outfits follow the work: building,
+ * mining, farming or hunting each have their own kit. Standing or walking
+ * with nothing to do wears the default.
+ */
+export function jobOf(person: Person): string {
+  const job = person.work?.job;
+  if (!job) return "";
+  switch (job.kind) {
+    case "mine": return "mine";
+    case "build": return "build";
+    default: return "";
+  }
 }
 
 /** Advance every person by one tick. */

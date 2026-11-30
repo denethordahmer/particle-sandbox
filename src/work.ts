@@ -489,6 +489,16 @@ export function stepWorker(w: World, person: Person, worker: Worker): void {
     person.target = null;
     // Place it, if the cell is free. A background panel goes in front of
     // nothing, so it is the back layer that must be free, not the cell.
+    // A path paves the surface it follows: it replaces the top cell of the
+    // ground rather than stacking on it, so the road is flush with the land.
+    if (order.stamp.id === "path") {
+      setCell(w, order.x + cell.dx, ty, mat);
+      worker.carry.set(mat, have - 1);
+      order.next++;
+      worker.patience = 0;
+      if (order.next >= (order.sequence?.length ?? order.stamp.cells.length)) order.done = true;
+      return;
+    }
     const free = cell.back
       ? w.back[ty * w.width + order.x + cell.dx] === 0
       : w.cells[ty * w.width + order.x + cell.dx] === 0;

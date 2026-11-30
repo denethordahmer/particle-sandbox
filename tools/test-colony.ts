@@ -5,6 +5,8 @@ import { createPeople, addPerson } from "../src/people";
 import { createColony, think } from "../src/colony";
 import { allowedWork } from "../src/behaviour";
 import { getCell } from "../src/sim";
+import { findBridge, bridgeStamp, bridgeCost } from "../src/bridges";
+import { planPath, pathStamp } from "../src/paths";
 import { createWorker, stepWorker, plotLevel } from "../src/work";
 import { STAMP_BY_ID } from "../src/stamps";
 
@@ -220,6 +222,84 @@ function hillside(): ReturnType<typeof createWorld> {
     new Set(sites).size === sites.length, sites.join(","));
   check("no two people raise the same piece of ground", new Set(sites).size === sites.length, sites.join(","));
   check("five people open five pieces from the plan", sites.length === 5, sites.join(","));
+}
+
+// Rule 10: bridges over water and hazards.
+{
+  const w = createWorld(60, 40, 1);
+  for (let x = 0; x < 60; x++) for (let y = 30; y < 40; y++) setCell(w, x, y, "Stone");
+  for (let x = 24; x < 34; x++) for (let y = 30; y < 40; y++) setCell(w, x, y, null);
+  for (let x = 24; x < 34; x++) for (let y = 33; y < 40; y++) setCell(w, x, y, "Water");
+  const plan = findBridge(w, 29);
+  check("a river gets a bridge plan", plan !== null, "none found");
+  check("the deck spans the water", plan !== null && plan.span === 11, `span=${plan?.span}`);
+  check("the deck sits on the bank line", plan !== null && plan.y === 30, `y=${plan?.y}`);
+  check("the bridge costs a post more than its deck", plan !== null && bridgeCost(plan) === plan.span + 2);
+  const stamp = plan ? bridgeStamp(plan) : null;
+  check("a bridge is a one-row plank stamp", stamp !== null && stamp.h === 1
+    && stamp.cells.every((c) => c.mat === "Plank"), JSON.stringify(stamp?.cells.slice(0, 2)));
+}
+
+// Lava is crossable; a solid wall is not a gap, and dry land gets no bridge.
+{
+  const w = createWorld(60, 40, 2);
+  for (let x = 0; x < 60; x++) for (let y = 30; y < 40; y++) setCell(w, x, y, "Stone");
+  for (let x = 20; x < 27; x++) for (let y = 30; y < 40; y++) setCell(w, x, y, null);
+  for (let x = 20; x < 27; x++) for (let y = 34; y < 40; y++) setCell(w, x, y, "Lava");
+  check("lava gets a bridge, so nobody has to walk through it", findBridge(w, 23) !== null);
+
+  const dry = createWorld(60, 40, 3);
+  for (let x = 0; x < 60; x++) for (let y = 30; y < 40; y++) setCell(w, x, y, "Stone");
+  check("dry land gets no bridge", findBridge(dry, 30) === null);
+}
+
+// A bridge is offered before furniture once a house stands.
+{
+  const w = createWorld(60, 40, 4);
+  for (let x = 0; x < 60; x++) for (let y = 30; y < 40; y++) setCell(w, x, y, "Stone");
+  for (let x = 24; x < 34; x++) for (let y = 30; y < 40; y++) setCell(w, x, y, null);
+  for (let x = 24; x < 34; x++) for (let y = 32; y < 40; y++) setCell(w, x, y, "Water");
+  const people = createPeople();
+  addPerson(people, 20, 29);
+  const person = people.list[0]!;
+  person.work = createWorker();
+  const colony = createColony();
+  colony.built.set("cabin", 1);
+  think(w, person, colony);
+  check("with a house standing, the crossing is taken first",
+    person.work.order?.stamp.id === "bridge", `got ${person.work.order?.stamp.id}`);
+}
+
+// Rule 11: paths join the houses up, along the ground.
+{
+  const w = createWorld(80, 40, 21);
+  for (let x = 0; x < 80; x++) {
+    const top = 30 + Math.round(Math.sin(x / 6) * 1);
+    for (let y = top; y < 40; y++) setCell(w, x, y, "Soil");
+  }
+  const plan = planPath(w, 20, 44);
+  check("a gentle slope gets a path", plan !== null, "none");
+  check("the path follows the surface", plan !== null && plan.cells.length === 25,
+    `cells=${plan?.cells.length}`);
+  check("the path is one cell per column", plan !== null
+    && new Set(plan.cells.map((c) => c.x)).size === plan.cells.length);
+  const stamp = plan ? pathStamp(plan) : null;
+  check("a path is paved in cut stone", stamp !== null
+    && stamp.cells.every((c) => c.mat === "Cut Stone"), JSON.stringify(stamp?.cells[0]));
+
+  // A cliff stops the path: the bridge handles that.
+  const cliff = createWorld(80, 40, 22);
+  for (let x = 0; x < 80; x++) {
+    const top = x < 30 ? 28 : 34;
+    for (let y = top; y < 40; y++) setCell(cliff, x, y, "Soil");
+  }
+  check("a cliff is not turned into a path", planPath(cliff, 20, 40) === null);
+
+  // Water is not paved over.
+  const river = createWorld(80, 40, 23);
+  for (let x = 0; x < 80; x++) for (let y = 30; y < 40; y++) setCell(river, x, y, "Soil");
+  for (let x = 34; x < 40; x++) for (let y = 30; y < 40; y++) setCell(river, x, y, "Water");
+  check("water is not paved over", planPath(river, 20, 50) === null);
 }
 
 console.log(`${passed} passed, ${failed} failed`);
