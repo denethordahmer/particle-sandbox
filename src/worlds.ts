@@ -91,6 +91,250 @@ function smooth(top: number[]): void {
   }
 }
 
+// Rock palettes per theme. The underground is the biggest area on screen, so
+// it carries most of a theme's colour. Every material here is a solid, so the
+// strata stay put and nothing falls into a cavern.
+interface Palette {
+  /** The bulk rock. */
+  readonly main: MaterialName;
+  /** Bands and lenses inside the main rock. */
+  readonly band: readonly MaterialName[];
+  /** The layer just under the powder crust. */
+  readonly sub: MaterialName;
+}
+
+const PALETTES: Record<WorldTheme, Palette> = {
+  meadow: { main: "Stone", band: ["Clay", "Limestone"], sub: "Soil" },
+  desert: { main: "Limestone", band: ["Sand", "Stone"], sub: "Sand" },
+  tundra: { main: "Stone", band: ["Ice", "Limestone"], sub: "Gravel" },
+  canyon: { main: "Stone", band: ["Clay", "Limestone", "Gravel"], sub: "Sand" },
+  volcanic: { main: "Obsidian", band: ["Bedrock", "Obsidian", "Bedrock"], sub: "Obsidian" },
+  swamp: { main: "Clay", band: ["Stone", "Soil"], sub: "Soil" },
+  glacial: { main: "Stone", band: ["Ice", "Glass", "Ice"], sub: "Snow" },
+};
+
+/** Which liquids pool underground, and how likely a cavern is to hold one. */
+const UNDERGROUND_POOL: Record<WorldTheme, { kind: LiquidKind; chance: number }> = {
+  meadow: { kind: WATER, chance: 0.45 },
+  desert: { kind: { fill: "Oil", lining: "Stone" }, chance: 0.5 },
+  tundra: { kind: WATER, chance: 0.4 },
+  canyon: { kind: WATER, chance: 0.5 },
+  volcanic: { kind: { fill: "Lava", lining: "Bedrock" }, chance: 0.8 },
+  swamp: { kind: { fill: "Tar", lining: "Stone" }, chance: 0.7 },
+  glacial: { kind: WATER, chance: 0.6 },
+};
+
+/**
+ * Build the rock column under one theme: a sub-layer under the crust, then
+ * wavy strata, then a deep floor band. Strata follow a slow sine so they are
+ * never the same straight lines twice, and each theme uses different rock.
+ */
+function buildStrata(
+  w: World,
+  rng: Rng,
+  theme: WorldTheme,
+  top: readonly number[],
+  bare: readonly boolean[],
+  crustDepth: number,
+): void {
+  const W = w.width;
+  const H = w.height;
+  const floor = H - 1;
+  const pal = PALETTES[theme];
+
+  // Strata wobble: two long waves with a per-column offset.
+  const amp = between(rng, 3, 7);
+  const phase = rng() * Math.PI * 2;
+  const freq = (Math.PI * 2 * between(rng, 1, 3)) / Math.max(20, W);
+  // Bands of one or two cells, with a run of plain rock between each band.
+  // Thick bands made the underground read as a layer cake.
+  const bandW = between(rng, 1, 2);
+  const gap = between(rng, 4, 9);
+  const subDepth = between(rng, 2, 3);
+  const period = pal.band.length * (bandW + gap);
+  const seedPhase = rng() * 1000;
+
+  // The deep band near the floor, which reads as the bedrock layer.
+  const deepStart = floor - between(rng, 5, 9);
+
+  for (let x = 0; x < W; x++) {
+    const t = top[x]!;
+    const wobble = Math.round(Math.sin(x * freq + phase) * amp);
+    for (let y = t; y < floor; y++) {
+      const depth = y - t;
+      let mat: MaterialName;
+      if (depth < crustDepth) {
+        mat = bare[x] ? pal.main : crustMatFor(theme);
+      } else if (depth < crustDepth + subDepth) {
+        mat = pal.sub;
+      } else if (y >= deepStart) {
+        // A darker, denser floor band; volcanic worlds get bedrock.
+        mat = theme === "volcanic" ? "Bedrock" : pal.main;
+      } else {
+        // One band per cycle, not one per material: each cycle picks a band
+        // material by position so the rock has occasional lenses, not stripes.
+        const s = (y + wobble + W) % period;
+        if (s < bandW) {
+          const which = Math.floor((y + wobble + W) / period) % pal.band.length;
+          mat = pal.band[which]!;
+        } else {
+          // Sparse texture in the bulk rock, so a large area is not one flat
+          // colour. Deterministic from the seed, so a seed still repeats.
+          const n = Math.sin(x * 12.9898 + y * 78.233 + seedPhase) * 43758.5453;
+          mat = n - Math.floor(n) < 0.022 ? pal.band[0]! : pal.main;
+        }
+      }
+      setCell(w, x, y, mat);
+    }
+    setCell(w, x, floor, "Bedrock");
+  }
+}
+
+function crustMatFor(theme: WorldTheme): MaterialName {
+  switch (theme) {
+    case "meadow":
+    case "swamp":
+      return "Soil";
+    case "desert":
+      return "Sand";
+    case "glacial":
+      return "Snow";
+    default:
+      return "Gravel";
+  }
+}
+
+/**
+ * Carve caverns into the rock. Each is an ellipse with a jagged edge, kept
+ * clear of the surface, the lakes and the world edges. A cavern deep enough
+ * may hold an underground pool, which is lined so it cannot drain.
+ */
+function carveCaverns(
+  w: World,
+  rng: Rng,
+  theme: WorldTheme,
+  top: readonly number[],
+  lakes: readonly Lake[],
+): void {
+  const W = w.width;
+  const H = w.height;
+  const floor = H - 1;
+  const count = Math.max(3, Math.floor(W / 16));
+  const pool = UNDERGROUND_POOL[theme];
+  const lavaId = idOf("Lava");
+  let made = 0;
+
+  for (let attempt = 0; attempt < count * 8 && made < count; attempt++) {
+    // Size classes: mostly small and medium pockets, the odd big chamber.
+    const roll = rng();
+    let rx: number;
+    let ry: number;
+    if (roll < 0.4) {
+      rx = between(rng, 3, 6);
+      ry = between(rng, 2, 4);
+    } else if (roll < 0.78) {
+      rx = between(rng, 7, 11);
+      ry = between(rng, 4, 6);
+    } else {
+      rx = between(rng, 13, 20);
+      ry = between(rng, 7, 11);
+    }
+    const x = between(rng, rx + 3, W - rx - 4);
+    if (x <= rx + 3 || x >= W - rx - 4) continue;
+
+    // Deep enough to stay under the crust, shallow enough to keep a floor.
+    let lowestTop = 0;
+    for (let xx = x - rx; xx <= x + rx; xx++) lowestTop = Math.max(lowestTop, top[xx]!);
+    const yMin = lowestTop + 10 + ry;
+    const yMax = floor - ry - 4;
+    if (yMax <= yMin) continue;
+    const y = between(rng, yMin, yMax);
+
+    // Never cut into a lake's shelf or wall.
+    if (lakes.some((l) => Math.abs(x - l.x0) < l.hw + rx + 12)) continue;
+
+    const jag = between(rng, 0, 3);
+    const holdPool = rng() < pool.chance;
+    const poolDepth = holdPool ? Math.max(2, Math.round(ry * 0.8)) : 0;
+
+    for (let dy = -ry; dy <= ry; dy++) {
+      for (let dx = -rx; dx <= rx; dx++) {
+        const px = x + dx;
+        const py = y + dy;
+        if (px < 1 || px >= W - 1 || py < 1 || py >= floor - 1) continue;
+        // Ellipse with a wobbly radius so the cave is not a clean oval.
+        const wob = 1 + (Math.sin(dx * 1.7 + dy * 2.3) * jag) / 12;
+        const d = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry);
+        if (d > wob) continue;
+        // Keep a roof of rock above the cave.
+        if (py - top[px]! < 8) continue;
+        // The cave floor keeps a scatter of rubble, which reads as a cavern
+        // rather than a hole cut in the picture.
+        const onFloor = dy >= ry - 1;
+        const rubble = theme === "desert" ? "Sand" : theme === "volcanic" ? "Obsidian" : "Gravel";
+        setCell(w, px, py, onFloor && rng() < 0.5 ? rubble : null);
+      }
+    }
+
+    // A pool in the floor of the cave. Built as a walled box: hollow the
+    // bowl, line its floor, sides and both rim columns with the lining
+    // material, then fill. Lava leaks through any gap, including diagonals,
+    // so the lining is placed before the liquid and covers the rim too.
+    if (holdPool && poolDepth > 0) {
+      const surface = y + ry - poolDepth;
+      const bowl: [number, number][] = [];
+      for (let dy = -ry; dy <= ry; dy++) {
+        for (let dx = -rx; dx <= rx; dx++) {
+          const px = x + dx;
+          const py = y + dy;
+          if (px < 3 || px >= W - 3 || py < 3 || py >= floor - 3) continue;
+          if (py < surface) continue;
+          const d = (dx * dx) / (rx * rx) + (dy * dy) / (ry * ry);
+          if (d > 0.85) continue;
+          bowl.push([px, py]);
+        }
+      }
+      if (bowl.length > 8) {
+        // Hollow the bowl, and hollow one cell wider on every side so there is
+        // room to build a wall rather than pouring against bare cave rock.
+        const hollow = new Set<number>();
+        for (const [px, py] of bowl) {
+          for (const [ax, ay] of [[0, 0], [-1, 0], [1, 0], [0, 1]] as const) {
+            const hx = px + ax;
+            const hy = py + ay;
+            if (hx < 2 || hx >= W - 2 || hy < 2 || hy >= floor - 2) continue;
+            hollow.add(hy * W + hx);
+            setCell(w, hx, hy, null);
+          }
+        }
+        // Line every hollow cell that touches the bowl: floor, walls and rim.
+        for (const i of hollow) {
+          const hx = i % W;
+          const hy = Math.floor(i / W);
+          const inBowl = bowl.some(([bx, by]) => bx === hx && by === hy);
+          if (inBowl) continue;
+          setCell(w, hx, hy, pool.kind.lining);
+        }
+        // Fill the bowl itself.
+        for (const [px, py] of bowl) setCell(w, px, py, pool.kind.fill);
+      }
+      if (pool.kind.fill === "Lava" && lavaId !== 0) {
+        for (let dy = -ry - 3; dy <= ry + 3; dy++) {
+          for (let dx = -rx - 3; dx <= rx + 3; dx++) {
+            const px = x + dx;
+            const py = y + dy;
+            if (px < 0 || px >= W || py < 0 || py >= H) continue;
+            const i = py * W + px;
+            if (w.cells[i] === lavaId) w.origin[i] = lavaId;
+          }
+        }
+      }
+    }
+
+    made++;
+  }
+}
+
 interface Lake {
   readonly x0: number;
   readonly hw: number;
@@ -151,33 +395,10 @@ export function generateWorld(w: World, seed: number, theme?: WorldTheme): World
     }
   }
 
-  const crustMat: MaterialName =
-    chosen === "meadow" || chosen === "swamp"
-      ? "Soil"
-      : chosen === "desert"
-        ? "Sand"
-        : chosen === "glacial"
-          ? "Snow"
-          : "Gravel";
   const crustDepth = chosen === "desert" ? 5 : chosen === "glacial" ? 4 : 3;
 
-  // Rock with strata bands, then the powder crust.
-  const bandA = between(rng, 6, 10);
-  const bandB = between(rng, 11, 16);
-  for (let x = 0; x < W; x++) {
-    for (let y = top[x]!; y < floor; y++) {
-      const depthBelow = y - top[x]!;
-      let mat: MaterialName = "Stone";
-      if (depthBelow >= crustDepth + 2) {
-        const band = (y + x * 0) % (bandA + bandB);
-        if (band < 2) mat = "Limestone";
-        else if (band >= bandA && band < bandA + 2) mat = "Clay";
-      }
-      if (!bare[x] && depthBelow < crustDepth) mat = crustMat;
-      setCell(w, x, y, mat);
-    }
-    setCell(w, x, floor, "Bedrock");
-  }
+  // Rock: a themed palette, wavy strata, and a sub-layer under the crust.
+  buildStrata(w, rng, chosen, top, bare, crustDepth);
 
   // Basins.
   for (const l of lakes) {    const wallL = l.x0 - l.hw;
@@ -189,30 +410,38 @@ export function generateWorld(w: World, seed: number, theme?: WorldTheme): World
       const bowl = 1 - Math.pow(Math.abs(u), 1.6);
       const bottom = l.level + 2 + Math.round(l.depth * bowl);
       for (let y = l.level; y < bottom; y++) setCell(w, x, y, y === l.level ? null : l.kind.fill);
-      // Floor and its second row use the lining so acid has nothing to eat.
+      // Floor and its second row use the lining so acid has nothing to eat,
+      // and the second row matters: lava slides sideways along a one-cell
+      // floor and escapes under the shelf.
       setCell(w, x, bottom, l.kind.lining);
       setCell(w, x, bottom + 1, l.kind.lining);
     }
+    // The wall reaches the deepest point of the bowl plus a margin, not the
+    // world floor: a full-height column of one material reads as a drawn line
+    // through the rock rather than a basin wall. It also stops one cell below
+    // the waterline, so its top does not show as a notch in the shelf.
     for (const wx of [wallL, wallR]) {
-      for (let y = l.level; y < floor; y++) setCell(w, wx, y, l.kind.lining);
+      const deepest = l.level + 2 + l.depth + 3;
+      for (let y = l.level + 1; y < Math.min(floor, deepest); y++) setCell(w, wx, y, l.kind.lining);
     }
-  }
-
-  // A lake of lava is scenery, so mark it as world lava: the sim keeps those
-  // cells hot instead of letting the pool crust over into stone. Poured lava
-  // is unmarked and still cools, which is what the melting rules assume.
-  const lavaId = idOf("Lava");
-  if (lavaId !== 0) {
-    for (const l of lakes) {
-      if (l.kind.fill !== "Lava") continue;
-      for (let x = l.x0 - l.hw; x <= l.x0 + l.hw; x++) {
-        for (let y = 0; y < floor; y++) {
-          const i = y * W + x;
-          if (w.cells[i] === lavaId) w.origin[i] = lavaId;
+    // Line the whole underside of the shelf either side of the wall, so no
+    // liquid can slide out under the crust at the lake's edge.
+    for (const dir of [-1, 1] as const) {
+      const edge = dir < 0 ? wallL : wallR;
+      for (let k = 1; k <= LAKE_SHELF; k++) {
+        const x = edge + dir * k;
+        if (x < 1 || x >= W - 1) continue;
+        for (let y = l.level; y <= l.level + 3; y++) {
+          if (y < 1 || y >= floor) continue;
+          if (w.cells[y * W + x] === 0) setCell(w, x, y, l.kind.lining);
         }
       }
     }
   }
+
+  // Caverns, some holding an underground pool. Carved before the lava is
+  // marked, so a cavern pool's lava is marked too.
+  carveCaverns(w, rng, chosen, top, lakes);
 
   // Ore and gravel pockets, fully inside rock.
   const ores: readonly MaterialName[] =
@@ -230,6 +459,8 @@ export function generateWorld(w: World, seed: number, theme?: WorldTheme): World
     const y = between(rng, top[x]! + crustDepth + 5, floor - 4);
     if (y + r >= floor - 1) continue;
     if (lakes.some((l) => Math.abs(x - l.x0) <= l.hw + LAKE_SHELF + 6)) continue;
+    // Do not seed ore into an open cavern.
+    if (w.cells[y * W + x] === 0) continue;
     const ore = ores[Math.floor(rng() * ores.length)]!;
     for (let dy = -r; dy <= r; dy++) {
       for (let dx = -r; dx <= r; dx++) {
@@ -291,9 +522,32 @@ export function generateWorld(w: World, seed: number, theme?: WorldTheme): World
       }
     }
   }
+  // Any lava in a generated world is scenery, so mark it as world lava: the
+  // sim keeps those cells hot instead of letting the pool crust over into
+  // stone. Poured lava is unmarked and still cools, which is what the melting
+  // rules assume. This runs last, after every feature and every surface prop,
+  // because a later setCell would replace a lava cell and leave a cold one.
+  const lavaId = idOf("Lava");
+  if (lavaId !== 0) {
+    for (let i = 0; i < w.cells.length; i++) {
+      if (w.cells[i] === lavaId) w.origin[i] = lavaId;
+    }
+  }
+
   // Let loose grains find their resting places before the player sees it,
-  // so the world is already still when it appears.
+  // so the world is already still when it appears. The lava marking must come
+  // first: during these ticks a world-lava cell with heat still present sets
+  // into stone, so marking afterwards would leave cold pools behind.
   for (let t = 0; t < 300; t++) stepWorld(w);
+  // Reactions during the settle can turn rock into new lava (Lava + Stone
+  // melts, and a molten-metal splash can turn Limestone into lava). Those new
+  // cells carry no marker, so a second pass marks them: otherwise they cool
+  // into stone within seconds and the lake visibly shrinks.
+  if (lavaId !== 0) {
+    for (let i = 0; i < w.cells.length; i++) {
+      if (w.cells[i] === lavaId) w.origin[i] = lavaId;
+    }
+  }
   w.tick = 0;
   return chosen;
 }

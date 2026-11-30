@@ -124,7 +124,6 @@ const RULES: readonly Rule[] = [
   rule("Lava", "Metal", "Lava", "Molten Metal", 0.3),
   rule("Lava", "Gold", "Lava", "Molten Metal", 0.3),
   rule("Lava", "Crystal", "Lava", "Glass", 0.3),
-  rule("Lava", "Obsidian", "Lava", "Lava", 0.05),
   rule("Lava", "Rust", "Lava", "Molten Metal", 0.3),
   rule("Lava", "Sand", "Lava", "Glass", 0.5),
   rule("Lava", "Salt", "Lava", "Glass", 0.5),
@@ -349,7 +348,6 @@ const RULES: readonly Rule[] = [
   rule("Plasma", "Stone", null, "Lava", 0.3),
   rule("Plasma", "Sand", null, "Glass", 0.5),
   rule("Plasma", "Crystal", null, "Glass", 0.3),
-  rule("Plasma", "Obsidian", null, "Lava", 0.3),
   rule("Plasma", "Gold", null, "Molten Metal", 0.3),
   rule("Plasma", "Gravel", null, "Lava", 0.3),
   rule("Plasma", "Rust", null, "Molten Metal", 0.3),
@@ -365,7 +363,6 @@ const RULES: readonly Rule[] = [
   rule("Molten Metal", "Glass", "Molten Metal", "Lava", 0.3),
   rule("Molten Metal", "Stone", "Molten Metal", "Lava", 0.3),
   rule("Molten Metal", "Crystal", "Molten Metal", "Glass", 0.3),
-  rule("Molten Metal", "Obsidian", "Molten Metal", "Lava", 0.3),
   rule("Molten Metal", "Gravel", "Molten Metal", "Lava", 0.3),
   rule("Molten Metal", "Metal", "Metal", "Metal", 0.3),
   rule("Molten Metal", "Gold", "Molten Metal", "Metal", 0.3),
@@ -444,7 +441,6 @@ const RULES: readonly Rule[] = [
   rule("Thermite", "Glass", "Molten Metal", "Lava", 0.3),
   rule("Thermite", "Stone", "Molten Metal", "Lava", 0.3),
   rule("Thermite", "Crystal", "Molten Metal", "Glass", 0.3),
-  rule("Thermite", "Obsidian", "Molten Metal", "Lava", 0.1),
   rule("Thermite", "Gold", "Molten Metal", "Metal", 0.3),
   rule("Thermite", "Gravel", "Molten Metal", "Lava", 0.3),
   rule("Thermite", "Ice", "Molten Metal", "Water", 0.3),
@@ -637,6 +633,11 @@ function generic(
       return { a, b };
     }
     case "M": {
+      // Obsidian is the container rock: nothing melts it. Without this, a
+      // volcanic world ate its own basin lining and filled with lava, because
+      // the board's melt fallback has no notion of "this one is fireproof".
+      if (a === "Obsidian") return { a, b };
+      if (b === "Obsidian") return { a, b };
       // The lower melting point gives way first; ties break by name so the
       // answer does not depend on argument order.
       if (A.melt < B.melt) return { a: "Lava", b };

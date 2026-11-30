@@ -22,7 +22,7 @@ import {
 } from "./people";
 
 /** Aim for roughly this many cells across the short edge of the screen. */
-const TARGET_CELLS_ACROSS = 100;
+const TARGET_CELLS_ACROSS = 132;
 /** Fixed simulation rate; rendering is free to run faster or slower. */
 const TICK_MS = 1000 / 60;
 /** Never simulate more than this much catch-up in one frame. */

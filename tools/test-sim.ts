@@ -445,11 +445,61 @@ check("ids round-trip", idOf("Toxic Gas") > 0 && idOf("Molten Metal") > 0);
   check("random worlds do not collapse on their own", moved.length === 0, moved.join(", "));
 }
 
+// ---- regression: the underground differs per theme and holds caverns
+// The owner's complaint was that every theme had the same grey banded floor.
+// These checks pin the two fixes: themed rock, and caverns with a cave tint.
+{
+  const w = createWorld(132, 220, 5);
+  const kinds: string[] = [];
+  for (const theme of ["meadow", "desert", "tundra", "canyon", "volcanic", "swamp", "glacial"] as const) {
+    generateWorld(w, 5, theme);
+    // Rock well below the surface, away from lakes.
+    const deep = new Set<string>();
+    for (let y = 150; y < 210; y++) {
+      for (let x = 2; x < w.width - 2; x++) {
+        const c = getCell(w, x, y);
+        if (c) deep.add(c);
+      }
+    }
+    kinds.push([...deep].sort().join(","));
+    // Caverns: enclosed air well below the surface.
+    let air = 0;
+    for (let y = 120; y < w.height - 3; y++) {
+      for (let x = 2; x < w.width - 2; x++) if (getCell(w, x, y) === null) air++;
+    }
+    check(`${theme} world has caverns`, air > 200, `air=${air}`);
+  }
+  const distinct = new Set(kinds).size;
+  check("themes have distinct underground rock", distinct >= 5, `${distinct} distinct palettes`);
+}
+
+// ---- regression: lava cannot eat its own container
+// Volcanic worlds used to fill with lava: the melt fallback melted the
+// obsidian basin lining, and every melt made another lava cell.
+{
+  const w = createWorld(40, 40, 9);
+  for (let x = 0; x < 40; x++) setCell(w, x, 39, "Bedrock");
+  for (let y = 20; y < 39; y++) { setCell(w, 10, y, "Obsidian"); setCell(w, 30, y, "Obsidian"); }
+  for (let y = 20; y < 39; y++) setCell(w, 10, 39, "Bedrock");
+  for (let x = 11; x < 30; x++) setCell(w, x, 39, "Bedrock");
+  for (let x = 11; x < 30; x++) for (let y = 20; y < 39; y++) setCell(w, x, y, "Lava");
+  const lava0 = countMaterial(w, "Lava");
+  for (let t = 0; t < 200; t++) stepWorld(w);
+  const lava1 = countMaterial(w, "Lava");
+  check("lava does not eat obsidian walls", lava1 <= lava0,
+    `lava ${lava0} -> ${lava1}, obsidian ${countMaterial(w, "Obsidian")}`);
+}
+
 // ---- regression: a generated world has terrain, ground and something to use
 {
   const w = createWorld(100, 159, 42);
   const theme = generateWorld(w, 42);
-  const solid = countMaterial(w, "Stone") + countMaterial(w, "Soil") + countMaterial(w, "Sand");
+  // Count every solid in the ground, not three hard-coded names: each theme
+  // now uses its own rock palette.
+  let solid = 0;
+  for (const n of ["Stone", "Soil", "Sand", "Limestone", "Clay", "Gravel", "Ice", "Snow", "Obsidian"] as const) {
+    solid += countMaterial(w, n);
+  }
   check("random world is populated", solid > 3000 && countMaterial(w, "Bedrock") > 90, `${theme}, solid=${solid}`);
 }
 

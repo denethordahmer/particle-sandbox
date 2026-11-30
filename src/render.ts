@@ -200,8 +200,26 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
     if (canvas.height !== pxH) canvas.height = pxH;
   }
 
+  /** 1 where a cell is above the first solid in its column, i.e. open sky. */
+  let openToSky = new Uint8Array(0);
+
+  function markSky(world: World): void {
+    const W = world.width;
+    const H = world.height;
+    if (openToSky.length !== W * H) openToSky = new Uint8Array(W * H);
+    else openToSky.fill(0);
+    for (let x = 0; x < W; x++) {
+      let y = 0;
+      for (; y < H; y++) {
+        if (world.cells[y * W + x] !== 0) break;
+        openToSky[y * W + x] = 1;
+      }
+    }
+  }
+
   function paintBuffers(world: World): void {
     ensureBuffers(world.width, world.height);
+    markSky(world);
     const cd = crispImage!.data;
     const gd = glowImage!.data;
     const cells = world.cells;
@@ -211,8 +229,17 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
       const id = cells[i]!;
       const p = i * 4;
       if (id === EMPTY) {
-        cd[p + 3] = 0;
-        gd[p + 3] = 0;
+        // Air under the surface gets a faint tint, so a cavern reads as a
+        // space inside rock rather than a hole cut in the picture. Air with
+        // rock above it is sky; air below rock is cave.
+        const above = i >= world.width ? cells[i - world.width] : 0;
+        if (above !== EMPTY && !openToSky[i]!) {
+          cd[p] = 26; cd[p + 1] = 29; cd[p + 2] = 36; cd[p + 3] = 255;
+          gd[p + 3] = 0;
+        } else {
+          cd[p + 3] = 0;
+          gd[p + 3] = 0;
+        }
         continue;
       }
       const idx = id - 1;
