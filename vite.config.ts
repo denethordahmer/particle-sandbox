@@ -28,5 +28,19 @@ export default defineConfig({
         cpSync(from, to, { recursive: true });
       },
     },
+    {
+      // index.html references fonts/ by URL, which Vite does not trace, so the
+      // bundled faces would be missing from dist without this copy.
+      name: "copy-fonts",
+      writeBundle(options) {
+        const from = resolve(process.cwd(), "fonts");
+        const to = resolve(options.dir ?? "dist", "fonts");
+        if (!existsSync(from)) {
+          this.warn("no fonts/ folder found; the build will fall back to system faces");
+          return;
+        }
+        cpSync(from, to, { recursive: true });
+      },
+    },
   ],
 });

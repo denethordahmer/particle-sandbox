@@ -9,6 +9,44 @@
     <meta name="theme-color" content="#0f1115" />
     <title>Particle Sandbox</title>
     <style>
+      /* Both faces are bundled: the game must look the same with no network.
+         The title face is subset to the letters "Particle Sandbox" only. */
+      @font-face {
+        font-family: "PSTitle";
+        font-style: normal;
+        font-weight: 400;
+        font-display: swap;
+        src: url("fonts/moonrocks-title.woff") format("woff");
+      }
+      @font-face {
+        font-family: "PSUI";
+        font-style: normal;
+        font-weight: 400;
+        font-display: swap;
+        src: url("fonts/chakra-400.woff2") format("woff2");
+      }
+      @font-face {
+        font-family: "PSUI";
+        font-style: normal;
+        font-weight: 500;
+        font-display: swap;
+        src: url("fonts/chakra-500.woff2") format("woff2");
+      }
+      @font-face {
+        font-family: "PSUI";
+        font-style: normal;
+        font-weight: 600;
+        font-display: swap;
+        src: url("fonts/chakra-600.woff2") format("woff2");
+      }
+      @font-face {
+        font-family: "PSUI";
+        font-style: normal;
+        font-weight: 700;
+        font-display: swap;
+        src: url("fonts/chakra-700.woff2") format("woff2");
+      }
+
       :root {
         color-scheme: dark;
         --bg: #0f1115;
@@ -31,7 +69,7 @@
         overflow: hidden;
         background: var(--bg);
         color: var(--ink);
-        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        font-family: "PSUI", system-ui, -apple-system, "Segoe UI", sans-serif;
         -webkit-user-select: none;
         user-select: none;
         -webkit-tap-highlight-color: transparent;
@@ -50,17 +88,18 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 0.75rem;
-        padding: 0.45rem 0.8rem;
+        gap: 0.45rem;
+        padding: 0.45rem 0.65rem;
         padding-top: max(0.45rem, env(safe-area-inset-top, 0px));
         background: var(--bg);
         border-bottom: 1px solid var(--line);
       }
 
       #brand {
-        font-size: 0.82rem;
-        font-weight: 600;
-        letter-spacing: 0.03em;
+        font-size: 0.7rem;
+        font-weight: 700;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
         color: var(--dim);
         white-space: nowrap;
         /* The brand is the one thing in the bar that may shorten. The current
@@ -74,10 +113,12 @@
       #random {
         flex: none;
         min-block-size: 2rem;
-        padding: 0.2rem 0.9rem;
+        padding: 0.2rem 0.75rem;
         font: inherit;
-        font-size: 0.82rem;
-        font-weight: 600;
+        font-size: 0.74rem;
+        font-weight: 700;
+        letter-spacing: 0.07em;
+        text-transform: uppercase;
         color: var(--bg);
         background: #e0a85a;
         border: 0;
@@ -92,9 +133,10 @@
       #current {
         display: flex;
         align-items: center;
-        gap: 0.4rem;
-        min-inline-size: 0;
-        font-size: 0.85rem;
+        gap: 0.35rem;
+        flex: none;
+        font-size: 0.9rem;
+        font-weight: 600;
         color: var(--ink);
         white-space: nowrap;
         overflow: hidden;
@@ -143,47 +185,176 @@
         opacity: 0;
       }
 
-      /* Title card. Sits over the stage but never blocks a tap: the sandbox
-         underneath is already live, and the first touch anywhere dismisses it.
-         It also fades out on its own after a few seconds. */
+      /* ---------------------------------------------------- title screen
+         A full page, not an overlay: the top bar and controls are hidden while
+         it is up, and the sandbox runs underneath it as the backdrop. The card
+         never traps the player; Begin, a tap anywhere, or the few-second timer
+         all dismiss it. */
+      body.on-title #topbar,
+      body.on-title #controls,
+      body.on-title #hint {
+        display: none;
+      }
+
       #title {
-        position: absolute;
+        position: fixed;
         inset: 0;
-        display: grid;
-        place-content: center;
-        gap: 0.35rem;
+        z-index: 30;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: flex-start;
+        gap: 0;
         text-align: center;
-        padding: 1rem;
-        background: rgb(11 13 16 / 82%);
-        pointer-events: none;
+        padding: max(2.4rem, env(safe-area-inset-top)) 1.5rem
+          max(1.4rem, env(safe-area-inset-bottom));
+        background:
+          radial-gradient(120% 52% at 50% 20%, rgb(217 160 91 / 14%), transparent 62%),
+          linear-gradient(
+            to bottom,
+            rgb(11 13 16 / 96%) 0%,
+            rgb(11 13 16 / 88%) 38%,
+            rgb(11 13 16 / 30%) 52%,
+            rgb(11 13 16 / 78%) 78%,
+            rgb(11 13 16 / 94%) 100%
+          );
         opacity: 1;
-        transition: opacity 700ms ease;
+        transition: opacity 600ms ease;
       }
 
       #title.gone {
         opacity: 0;
+        pointer-events: none;
       }
 
+      #title .eyebrow {
+        margin: 2.8rem 0 1rem;
+        padding-left: 0.42em;
+        color: var(--accent);
+        font-size: 0.72rem;
+        font-weight: 600;
+        letter-spacing: 0.42em;
+        text-transform: uppercase;
+      }
+
+      /* The title face is subset to these two words, so keep them as they are. */
       #title h1 {
         margin: 0;
-        font-size: clamp(1.5rem, 7vw, 2.4rem);
-        font-weight: 700;
-        letter-spacing: 0.02em;
+        font-family: "PSTitle", "PSUI", sans-serif;
+        font-weight: 400;
+        font-size: clamp(3rem, 15vw, 4.35rem);
+        line-height: 0.96;
+        letter-spacing: 0.01em;
+        background: linear-gradient(180deg, #fff3d6 0%, #f1c27d 46%, #c98a45 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+        filter: drop-shadow(0 0 22px rgb(217 160 91 / 28%))
+          drop-shadow(0 2px 0 rgb(0 0 0 / 55%));
       }
 
-      #title p {
+      #title h1 span {
+        display: block;
+      }
+
+      #title .rule {
+        inline-size: 3.2rem;
+        block-size: 2px;
+        margin: 1.4rem 0 1.1rem;
+        border-radius: 2px;
+        background: linear-gradient(90deg, transparent, var(--accent), transparent);
+      }
+
+      #title .tag {
         margin: 0;
-        color: var(--dim);
-        font-size: 0.85rem;
-        letter-spacing: 0.02em;
+        max-inline-size: 17rem;
+        color: var(--ink);
+        font-size: 1rem;
+        font-weight: 500;
+        letter-spacing: 0.03em;
+        line-height: 1.45;
       }
 
-      #title .go {
-        margin-top: 0.6rem;
-        color: #e0a85a;
-        font-size: 0.8rem;
+      #title .tag b {
+        color: var(--accent);
         font-weight: 600;
-        letter-spacing: 0.06em;
+      }
+
+      #title .swatches {
+        display: flex;
+        gap: 0.5rem;
+        margin: 1.4rem 0 0;
+      }
+
+      #title .swatches i {
+        inline-size: 0.7rem;
+        block-size: 0.7rem;
+        border-radius: 50%;
+        background: var(--c);
+        box-shadow: 0 0 0 1px rgb(0 0 0 / 55%) inset, 0 0 10px var(--c);
+      }
+
+      #title .spacer {
+        flex: 1;
+      }
+
+      #title .start {
+        min-inline-size: 15rem;
+        min-block-size: 3.5rem;
+        padding: 0 2rem 0 calc(2rem + 0.24em);
+        font: inherit;
+        font-size: 1.04rem;
+        font-weight: 700;
+        letter-spacing: 0.24em;
+        text-transform: uppercase;
+        color: #1b1208;
+        background: linear-gradient(180deg, #f0b866, #d9a05b);
+        border: 0;
+        border-radius: 999px;
+        cursor: pointer;
+        box-shadow: 0 0 0 1px rgb(255 235 200 / 35%) inset,
+          0 10px 30px rgb(217 160 91 / 28%), 0 2px 0 #8d5d27;
+        touch-action: manipulation;
+      }
+
+      #title .start:active {
+        filter: brightness(0.9);
+      }
+
+      #title .fine {
+        margin: 0.9rem 0 0;
+        color: var(--dim);
+        font-size: 0.72rem;
+        font-weight: 500;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
+      }
+
+      #title .stats {
+        display: flex;
+        gap: 1.4rem;
+        margin: 1.4rem 0 0;
+        padding-top: 1rem;
+        border-top: 1px solid rgb(255 255 255 / 9%);
+      }
+
+      #title .stats div {
+        text-align: center;
+      }
+
+      #title .stats strong {
+        display: block;
+        color: var(--ink);
+        font-size: 1.15rem;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+      }
+
+      #title .stats span {
+        color: var(--dim);
+        font-size: 0.64rem;
+        font-weight: 500;
+        letter-spacing: 0.16em;
         text-transform: uppercase;
       }
 
@@ -230,9 +401,10 @@
         border-radius: 9px;
         background: transparent;
         color: var(--dim);
-        font-size: 0.66rem;
+        font-size: 0.68rem;
         font-weight: 600;
-        letter-spacing: 0;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
         touch-action: manipulation;
         white-space: nowrap;
         overflow: hidden;
@@ -271,7 +443,9 @@
         border-radius: 9px;
         background: var(--panel-2);
         color: var(--ink);
-        font-size: 0.8rem;
+        font-size: 0.86rem;
+        font-weight: 500;
+        letter-spacing: 0.02em;
         white-space: nowrap;
         touch-action: manipulation;
       }
@@ -303,7 +477,10 @@
         flex: 1 1 auto;
         min-inline-size: 0;
         color: var(--dim);
-        font-size: 0.78rem;
+        font-size: 0.76rem;
+        font-weight: 600;
+        letter-spacing: 0.07em;
+        text-transform: uppercase;
         white-space: nowrap;
       }
 
@@ -331,7 +508,10 @@
         border-radius: 9px;
         background: var(--panel-2);
         color: var(--ink);
-        font-size: 0.82rem;
+        font-size: 0.8rem;
+        font-weight: 600;
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
         touch-action: manipulation;
       }
 
@@ -353,8 +533,8 @@
         flex: none;
         display: grid;
         place-items: center;
-        inline-size: 40px;
-        block-size: 40px;
+        inline-size: 38px;
+        block-size: 38px;
         padding: 0;
         border: 1px solid var(--line);
         border-radius: 10px;
@@ -419,9 +599,10 @@
 
       .sheetHead h2 {
         margin: 0;
-        font-size: 0.95rem;
+        font-size: 1rem;
         font-weight: 700;
-        letter-spacing: 0.02em;
+        letter-spacing: 0.14em;
+        text-transform: uppercase;
       }
 
       .optRow {
@@ -437,13 +618,17 @@
         justify-content: space-between;
         gap: 0.5rem;
         color: var(--dim);
-        font-size: 0.78rem;
-        letter-spacing: 0.02em;
+        font-size: 0.76rem;
+        font-weight: 500;
+        letter-spacing: 0.09em;
+        text-transform: uppercase;
       }
 
       .optLabel span {
         color: var(--ink);
-        font-size: 0.82rem;
+        font-size: 0.9rem;
+        font-weight: 600;
+        letter-spacing: 0.04em;
         font-variant-numeric: tabular-nums;
         overflow: hidden;
         text-overflow: ellipsis;
@@ -473,12 +658,12 @@
       .optNote {
         margin: 0.15rem 0 0;
         color: var(--dim);
-        font-size: 0.72rem;
-        letter-spacing: 0.02em;
+        font-size: 0.76rem;
+        letter-spacing: 0.04em;
       }
     </style>
   </head>
-  <body>
+  <body class="on-title">
     <div id="app">
       <header id="topbar">
         <span id="brand">Particle Sandbox</span>
@@ -548,11 +733,6 @@
       <div id="stage">
         <canvas id="sim"></canvas>
         <p id="hint">Tap or drag to pour</p>
-        <div id="title" role="presentation">
-          <h1>Particle Sandbox</h1>
-          <p>48 materials that fall, flow, burn and melt</p>
-          <p class="go">Tap anywhere to start</p>
-        </div>
         <div id="ring"></div>
       </div>
 
@@ -568,6 +748,26 @@
           <button class="btn" id="erase" type="button" aria-pressed="false">Erase</button>
           <button class="btn" id="pause" type="button" aria-pressed="false">Pause</button>
           <button class="btn" id="clear" type="button">Clear</button>
+        </div>
+      </div>
+
+      <div id="title" role="dialog" aria-modal="true" aria-label="Particle Sandbox">
+        <p class="eyebrow">A falling-sand toy</p>
+        <h1><span>Particle</span><span>Sandbox</span></h1>
+        <div class="rule"></div>
+        <p class="tag"><b>48 materials</b> that fall, flow, burn and melt</p>
+        <div class="swatches" aria-hidden="true">
+          <i style="--c:#e0c070"></i><i style="--c:#3b82f6"></i><i style="--c:#ff5a1f"></i>
+          <i style="--c:#7ddb2a"></i><i style="--c:#ff8a00"></i><i style="--c:#a5e8f0"></i>
+          <i style="--c:#ffd24a"></i>
+        </div>
+        <div class="spacer"></div>
+        <button id="begin" class="start" type="button">Begin</button>
+        <p class="fine">Tap to start &middot; music follows</p>
+        <div class="stats" aria-hidden="true">
+          <div><strong>48</strong><span>Materials</span></div>
+          <div><strong>602</strong><span>Reactions</span></div>
+          <div><strong>6</strong><span>Tracks</span></div>
         </div>
       </div>
     </div>

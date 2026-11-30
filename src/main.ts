@@ -50,6 +50,7 @@ const randomEl = document.querySelector<HTMLButtonElement>("#random")!;
 const clearEl = document.querySelector<HTMLButtonElement>("#clear")!;
 const hintEl = document.querySelector<HTMLParagraphElement>("#hint")!;
 const titleEl = document.querySelector<HTMLDivElement>("#title")!;
+const beginEl = document.querySelector<HTMLButtonElement>("#begin")!;
 const ringEl = document.querySelector<HTMLDivElement>("#ring")!;
 const currentDotEl = document.querySelector<HTMLElement>("#current .dot")!;
 const currentNameEl = document.querySelector<HTMLSpanElement>("#currentName")!;
@@ -223,13 +224,33 @@ function toCell(clientX: number, clientY: number): { x: number; y: number } | nu
   return { x, y };
 }
 
-/** The title card is an overlay only: the sandbox is live underneath it. */
+/**
+ * The title screen is a full page, so the world behind it is held still and
+ * the controls are hidden. Leaving it hands the sandbox back exactly as the
+ * player left it: if they had pressed Pause before, it stays paused.
+ */
+let titleUp = true;
+let pausedBeforeTitle = false;
+
 function dismissTitle(): void {
-  if (!titleEl.classList.contains("gone")) titleEl.classList.add("gone");
+  if (!titleUp) return;
+  titleUp = false;
+  titleEl.classList.add("gone");
+  titleEl.setAttribute("aria-hidden", "true");
+  document.body.classList.remove("on-title");
+  paused = pausedBeforeTitle;
+  pauseEl.textContent = paused ? "Resume" : "Pause";
+  pauseEl.setAttribute("aria-pressed", paused ? "true" : "false");
+  lastFrame = performance.now();
+  accumulator = 0;
 }
 
+beginEl.addEventListener("click", dismissTitle);
+// The page covers the canvas, so a tap anywhere on it starts the game. The
+// Begin button is inside the page, which makes it a shortcut for the same act.
+titleEl.addEventListener("pointerdown", dismissTitle);
+
 function stampAt(x: number, y: number): void {
-  dismissTitle();
   paint(world, x, y, brush, erasing ? null : selected);
   if (hintEl && !hintEl.classList.contains("gone")) hintEl.classList.add("gone");
 }
@@ -271,6 +292,12 @@ function hideRing(): void {
 }
 
 canvas.addEventListener("pointerdown", (e) => {
+  // The title page covers the canvas; the tap that leaves it must not also
+  // drop a blob of material where the user aimed.
+  if (titleUp) {
+    dismissTitle();
+    return;
+  }
   // The options sheet floats over the sandbox; the tap that dismisses it
   // should not also drop a blob of material where the user aimed.
   if (!optionsEl.hidden) {
@@ -407,7 +434,7 @@ function frame(now: number): void {
   const elapsed = Math.min(now - lastFrame, MAX_CATCHUP_MS);
   lastFrame = now;
 
-  if (!paused) {
+  if (!paused && !titleUp) {
     accumulator += elapsed;
     let steps = 0;
     while (accumulator >= TICK_MS && steps < 12) {
@@ -422,12 +449,9 @@ function frame(now: number): void {
   renderer.draw(world);
   requestAnimationFrame(frame);
 
-// The card clears itself after a few seconds so it never becomes a gate, and
-// the first touch anywhere (even before painting) clears it straight away.
-window.setTimeout(dismissTitle, 3600);
-for (const type of ["pointerdown", "keydown"]) {
-  window.addEventListener(type, dismissTitle, { once: true, passive: true });
-}
+// A key press also leaves the title page, so a desktop or keyboard player is
+// never stuck on it.
+window.addEventListener("keydown", dismissTitle, { once: true, passive: true });
 }
 
 // Pause automatically when the tab or app goes away, and catch up on return
@@ -450,6 +474,7 @@ window.addEventListener("resize", () => {
   }, 120);
 });
 
+pausedBeforeTitle = paused;
 buildTabs();
 buildPicker();
 layout();
@@ -473,6 +498,7 @@ declare global {
       music: () => MusicStatus;
       musicOrder: () => string[];
       optionsOpen: () => boolean;
+      titleUp: () => boolean;
     };
   }
 }
@@ -498,4 +524,5 @@ window.__particle = {
   music: () => music.status(),
   musicOrder: () => music.order(),
   optionsOpen: () => !optionsEl.hidden,
+  titleUp: () => titleUp,
 };
