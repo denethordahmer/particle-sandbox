@@ -39,6 +39,9 @@ const DEFAULT_VOLUME = 0.45;
 const VOLUME_KEY = "particle-sandbox.volume";
 const MUTED_KEY = "particle-sandbox.muted";
 const FADE_IN_MS = 1400;
+/** The last two seconds of a track fade to silence, then a two-second gap. */
+export const FADE_OUT_MS = 2000;
+export const GAP_MS = 2000;
 
 export interface MusicStatus {
   readonly started: boolean;
@@ -85,7 +88,7 @@ function storeNumber(key: string, value: number): void {
 }
 
 /** Fisher-Yates on a copy, so TRACKS itself is never reordered. */
-function shuffledOrder(count: number): number[] {
+export function shuffledOrder(count: number): number[] {
   const order = Array.from({ length: count }, (_, i) => i);
   for (let i = order.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
@@ -104,6 +107,7 @@ export function createMusic(): Music {
   let muted = readStoredNumber(MUTED_KEY, 0) === 1;
 
   let fadeTimer = 0;
+  let gapTimer = 0;
   const listeners = new Set<Listener>();
 
   const targetVolume = (): number => (muted ? 0 : volume);
@@ -141,6 +145,7 @@ export function createMusic(): Music {
 
   function stopAudio(): void {
     window.clearInterval(fadeTimer);
+    window.clearTimeout(gapTimer);
     if (!audio) return;
     const el = audio;
     audio = null;
@@ -214,11 +219,38 @@ export function createMusic(): Music {
     for (const type of ["progress", "canplaythrough", "loadeddata"] as const) {
       el.addEventListener(type, applyStart);
     }
+    // Fade the last two seconds down to silence, so the track never stops
+    // dead. A poll rather than a timer, because a seek or a pause would leave
+    // a fixed timer pointing at the wrong moment.
+    let fadingOut = false;
+    const watch = window.setInterval(() => {
+      if (audio !== el) {
+        window.clearInterval(watch);
+        return;
+      }
+      if (fadingOut || !Number.isFinite(el.duration) || el.paused) return;
+      // Start a touch early so the ramp lands on silence just before the
+      // file ends, rather than being cut off by the last sample.
+      if (el.duration - el.currentTime <= FADE_OUT_MS / 1000 + 0.2) {
+        fadingOut = true;
+        fadeTo(0, FADE_OUT_MS);
+      }
+    }, 200);
+
     el.addEventListener(
       "ended",
       () => {
         if (audio !== el) return;
-        advance(1);
+        window.clearInterval(watch);
+        playing = false;
+        emit();
+        // A two-second pause between tracks, then the next one in the shuffled
+        // order. Picking Next during the gap starts that track at once.
+        window.clearTimeout(gapTimer);
+        gapTimer = window.setTimeout(() => {
+          if (audio !== el) return;
+          advance(1);
+        }, GAP_MS);
       },
       { once: true },
     );
@@ -266,6 +298,7 @@ export function createMusic(): Music {
     next(): void {
       if (!started) return;
       window.clearInterval(fadeTimer);
+      window.clearTimeout(gapTimer);
       advance(1);
     },
 

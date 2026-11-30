@@ -452,6 +452,25 @@ check("ids round-trip", idOf("Toxic Gas") > 0 && idOf("Molten Metal") > 0);
   check("random world is populated", solid > 3000 && countMaterial(w, "Bedrock") > 90, `${theme}, solid=${solid}`);
 }
 
+// ---- regression: mercury takes up what it touches instead of leaving it
+// The owner saw mercury and sulphur "just leave mercury". Two causes: the rule
+// named Mercury for both cells, so the partner turned into more mercury, and
+// the roll was so rare that a powder drifted off before it could fire.
+{
+  const cases: [MaterialName, number][] = [["Sulphur", 0], ["Gold", 1], ["Metal", 1], ["Iron Ore", 1]];
+  for (const [partner, expected] of cases) {
+    const w = createWorld(12, 14, 7);
+    for (let x = 0; x < 12; x++) setCell(w, x, 13, "Bedrock");
+    setCell(w, 5, 12, "Mercury");
+    setCell(w, 5, 11, partner);
+    for (let t = 0; t < 200; t++) stepWorld(w);
+    check(`mercury takes up ${partner}`, countMaterial(w, partner) === expected,
+      `${partner} left ${countMaterial(w, partner)}, mercury ${countMaterial(w, "Mercury")}`);
+    check(`mercury does not multiply on ${partner}`, countMaterial(w, "Mercury") === 1,
+      `mercury ${countMaterial(w, "Mercury")}`);
+  }
+}
+
 // ---- weather: off is inert, on is bounded, and it never fills the sky
 {
   // Off: no weather call at all, so a generated world stays exactly still.
@@ -469,19 +488,62 @@ check("ids round-trip", idOf("Toxic Gas") > 0 && idOf("Molten Metal") > 0);
   let state = CLEAR;
   let peak = 0;
   let aboveSky = 0;
+  let gridClouds = 0;
+  let deckPeak = 0;
+  let puffsPeak = 0;
+  let landfall = 0;
+  const rainId = idOf("Rain");
+  const snowId = idOf("Snow");
   for (let t = 0; t < 4000; t++) {
     stepWorld(wet);
     state = stepWeather(wet, state);
-    const n = countMaterial(wet, "Rain") + countMaterial(wet, "Snow") + countMaterial(wet, "Cloud");
+    const n = countMaterial(wet, "Rain") + countMaterial(wet, "Snow");
     if (n > peak) peak = n;
+    if (state.deck > deckPeak) deckPeak = state.deck;
+    if (state.puffs.length > puffsPeak) puffsPeak = state.puffs.length;
+    gridClouds += countMaterial(wet, "Cloud");
+    // A drop that reaches the ground counts as landfall: rain merges into
+    // water and snow settles, so look for either below the deck. Sampled
+    // every 30 ticks to keep the suite quick.
+    if (t % 30 === 0) {
+      for (let i = 40 * wet.width; i < wet.cells.length; i++) {
+        const c = wet.cells[i];
+        if (c === rainId || c === snowId) landfall++;
+      }
+    }
     for (let x = 0; x < wet.width; x++) if (getCell(wet, x, 0) === "Rain" || getCell(wet, x, 0) === "Snow") aboveSky++;
   }
   check("weather stays within its cell budget", peak > 0 && peak <= 400, `peak=${peak}`);
   check("weather never puts drops above the cloud line", aboveSky === 0, `${aboveSky} cells at y=0`);
+  // The bug the owner hit: grid clouds climb to row 0 and flatten into a line.
+  check("weather puts no cloud cells in the grid", gridClouds === 0, `${gridClouds} cloud cells`);
+  check("weather raises a drawn cloud deck", deckPeak > 0.9 && puffsPeak > 0, `deck=${deckPeak} puffs=${puffsPeak}`);
+  check("weather drops reach the ground", landfall > 0, `${landfall} drop-ticks below row 40`);
+
+  // The deck is layered, not one row: puffs spread vertically and overlap.
+  const shaped = createWorld(100, 159, 17);
+  generateWorld(shaped, 17, "meadow");
+  let deep = CLEAR;
+  let deckTicks = 0;
+  for (let t = 0; t < 4000; t++) {
+    stepWorld(shaped);
+    deep = stepWeather(shaped, deep);
+    if (deep.deck > 0.9 && deep.puffs.length > 0) {
+      deckTicks++;
+      break;
+    }
+  }
+  const ys = deep.puffs.map((p) => p.y);
+  const spread = Math.max(...ys) - Math.min(...ys);
+  check("cloud deck has depth", deep.puffs.length > 1 && spread > 2, `spread=${spread.toFixed(1)}`);
+  const xs = deep.puffs.map((p) => p.x);
+  check("cloud deck spans the screen", Math.max(...xs) - Math.min(...xs) > 10, `span=${(Math.max(...xs) - Math.min(...xs)).toFixed(1)}`);
+  check("cloud deck builds within a spell", deckTicks === 1, `deckTicks=${deckTicks}`);
 
   // Switching weather off clears the spell countdown so it cannot dump at once.
   const paused = clearWeather(wet, { ...state, left: 500 });
   check("weather off ends the spell", paused.left === 0 && paused.wait > 0, `left=${paused.left} wait=${paused.wait}`);
+  check("weather off empties the sky", paused.deck === 0 && paused.puffs.length === 0, `deck=${paused.deck} puffs=${paused.puffs.length}`);
 }
 
 // ---- regression: a settled pool stops moving entirely (the flicker bug)

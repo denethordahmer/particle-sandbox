@@ -77,7 +77,19 @@ export function buildPalette(): Palette {
 export interface Renderer {
   resize(cssWidth: number, cssHeight: number, dpr: number): void;
   draw(world: World): void;
+  /** Paint the weather's cloud deck over the scene; pass null for a clear sky. */
+  drawSky(sky: Sky | null): void;
   readonly palette: Palette;
+}
+
+/** What the renderer needs to paint the weather's cloud deck. */
+export interface Sky {
+  /** The drifting puffs, in world cells. */
+  readonly puffs: readonly { x: number; y: number; r: number; alpha: number }[];
+  /** 0..1 overall strength, so the deck fades in and out. */
+  readonly deck: number;
+  /** Rain or snow, which tints the underside of the deck. */
+  readonly kind: "rain" | "snow";
 }
 
 /**
@@ -156,6 +168,9 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
   let cssW = 0;
   let cssH = 0;
   let dprScale = 1;
+  /** World size of the last drawn frame, so the sky can line up with it. */
+  let lastW = 1;
+  let lastH = 1;
 
   function resize(w: number, h: number, dpr: number): void {
     cssW = w;
@@ -221,6 +236,8 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
     // scaled-down rectangle in the top-left corner.
     ctx!.setTransform(dprScale, 0, 0, dprScale, 0, 0);
 
+    lastW = world.width;
+    lastH = world.height;
     const fit = Math.min(cssW / world.width, cssH / world.height);
     const drawW = world.width * fit;
     const drawH = world.height * fit;
@@ -251,5 +268,78 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
     ctx!.drawImage(crisp, offsetX, offsetY, drawW, drawH);
   }
 
-  return { resize, draw, palette };
+  // The weather's deck: soft blobs above the world. They are painted in CSS
+  // pixels rather than grid cells, so they stay round and layered instead of
+  // collapsing into the one-cell line a gas cloud turns into at row 0.
+  function drawSky(sky: Sky | null): void {
+    if (!sky || sky.deck <= 0 || sky.puffs.length === 0) return;
+    const fit = Math.min(cssW / lastW, cssH / lastH);
+    const offsetX = (cssW - lastW * fit) / 2;
+    const offsetY = (cssH - lastH * fit) / 2;
+    // Slightly brighter grey for rain, blue-white for snow.
+    const tint: readonly [number, number, number] =
+      sky.kind === "snow" ? [206, 220, 236] : [150, 164, 182];
+    // Lighter tops catch the light, so the bank has a bright edge.
+    const crown: readonly [number, number, number] =
+      sky.kind === "snow" ? [242, 247, 253] : [214, 223, 235];
+    const strength = sky.deck * 0.9;
+
+    ctx!.save();
+    ctx!.imageSmoothingEnabled = true;
+    for (const p of sky.puffs) {
+      const cx = offsetX + p.x * fit;
+      const cy = offsetY + p.y * fit;
+      const r = Math.max(2, p.r * fit);
+      // Fade a puff out as it reaches a side edge, so the half-puff a wrapping
+      // band leaves there does not read as a stray blob.
+      const edge = Math.min(p.x, lastW - 1 - p.x) / 7;
+      const edgeFade = edge >= 1 ? 1 : edge <= 0 ? 0 : edge * edge * (3 - 2 * edge);
+      const a = Math.min(0.8, p.alpha * strength * edgeFade);
+      // A puff is a wide grey base with lighter bumps on top, so the deck's
+      // upper edge is irregular and reads as cloud rather than a row of
+      // circles. Each lobe fades to nothing at its rim; neighbours overlap.
+      const base: [number, number, number, number][] = [
+        [0, 0.3, 1.8, 0.38],
+        [-0.8, 0.05, 1.0, 0.3],
+        [0.7, 0.0, 1.05, 0.3],
+      ];
+      const crowns: [number, number, number, number][] = [
+        [-0.62, -0.42, 0.95, 0.55],
+        [0.5, -0.5, 1.0, 0.55],
+        [0.0, -0.85, 0.75, 0.5],
+        [-0.1, -0.25, 0.8, 0.35],
+      ];
+      for (const [dx, dy, size, weight] of base) {
+        const lx = cx + dx * r;
+        const ly = cy + dy * r;
+        const lr = r * size;
+        const la = a * weight;
+        const grad = ctx!.createRadialGradient(lx, ly, 0, lx, ly, lr);
+        grad.addColorStop(0, rgba(tint, la));
+        grad.addColorStop(0.55, rgba(tint, la * 0.7));
+        grad.addColorStop(1, rgba(tint, 0));
+        ctx!.fillStyle = grad;
+        ctx!.beginPath();
+        ctx!.arc(lx, ly, lr, 0, Math.PI * 2);
+        ctx!.fill();
+      }
+      for (const [dx, dy, size, weight] of crowns) {
+        const lx = cx + dx * r;
+        const ly = cy + dy * r;
+        const lr = r * size;
+        const la = Math.min(0.85, a * weight * 1.25);
+        const grad = ctx!.createRadialGradient(lx, ly, 0, lx, ly, lr);
+        grad.addColorStop(0, rgba(crown, la));
+        grad.addColorStop(0.5, rgba(crown, la * 0.65));
+        grad.addColorStop(1, rgba(crown, 0));
+        ctx!.fillStyle = grad;
+        ctx!.beginPath();
+        ctx!.arc(lx, ly, lr, 0, Math.PI * 2);
+        ctx!.fill();
+      }
+    }
+    ctx!.restore();
+  }
+
+  return { resize, draw, drawSky, palette };
 }

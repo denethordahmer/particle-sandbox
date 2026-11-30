@@ -561,6 +561,13 @@
         inset-inline: 0;
         bottom: 0;
         z-index: 20;
+        /* Cap the sheet to the viewport and let it scroll: with the how-to
+           section open it is taller than a narrow phone screen, and a sheet
+           running past the bottom hides its own last row. */
+        max-block-size: 92dvh;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        -webkit-overflow-scrolling: touch;
         display: flow-root;
         padding: 0.5rem 0.8rem max(1rem, env(safe-area-inset-bottom, 0px));
         background: var(--panel);
@@ -661,6 +668,81 @@
         font-size: 0.76rem;
         letter-spacing: 0.04em;
       }
+
+      /* How to play: a scrolling column, because the sheet is already tall on
+         a narrow phone and the rules run longer than the controls. */
+      .howto {
+        border-top: 1px solid var(--line);
+        padding-block: 0.55rem 0.2rem;
+      }
+
+      .howto summary {
+        cursor: pointer;
+        color: var(--dim);
+        font-size: 0.76rem;
+        font-weight: 500;
+        letter-spacing: 0.09em;
+        text-transform: uppercase;
+        list-style: none;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        min-block-size: 40px;
+      }
+
+      .howto summary::-webkit-details-marker {
+        display: none;
+      }
+
+      .howto summary::after {
+        content: "+";
+        color: var(--accent);
+        font-size: 1.05rem;
+        line-height: 1;
+      }
+
+      .howto[open] summary::after {
+        content: "\2212";
+      }
+
+      /* The sheet itself scrolls, so this column does not: two nested scroll
+         areas inside one another are awkward on a phone. */
+      .howtoBody {
+        padding-block-end: 0.4rem;
+      }
+
+      .howtoBody h3 {
+        margin: 0.7rem 0 0.25rem;
+        color: var(--ink);
+        font-size: 0.8rem;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+
+      .howtoBody p,
+      .howtoBody li {
+        margin: 0.25rem 0;
+        color: var(--dim);
+        font-size: 0.8rem;
+        line-height: 1.45;
+        letter-spacing: 0.01em;
+      }
+
+      .howtoBody ul {
+        margin: 0.2rem 0;
+        padding-inline-start: 1.1rem;
+      }
+
+      .howtoBody b {
+        color: var(--ink);
+        font-weight: 600;
+      }
+
+      .howtoBody .eg {
+        color: var(--accent);
+      }
     </style>
   </head>
   <body class="on-title">
@@ -737,6 +819,64 @@
 
         <p class="optNote">Six tracks, shuffled each time the game opens.</p>
         <p class="optNote">Weather brings occasional rain or snow. It never washes out a world you built.</p>
+
+        <details class="howto">
+          <summary>How to play</summary>
+          <div class="howtoBody">
+            <h3>Basics</h3>
+            <p>Pick a material from the strip, then tap or drag on the sandbox to pour it.
+              The slider sets the brush size, up to 14 cells across. <b>Erase</b> removes
+              what you touch, <b>Pause</b> freezes the world, <b>Clear</b> empties it, and
+              <b>Random</b> builds a fresh landscape.</p>
+            <p>Nothing here can be lost or failed. Pour something odd, watch what happens,
+              press Random and start again.</p>
+            <p>Materials react where they touch. Water puts out fire, lava melts stone,
+              acid eats through metal, fire burns wood. The tabs group the roster:
+              Solid, Grain, Liquid, Gas, Fire, Reactive and Metal.</p>
+
+            <h3>What a reaction can do</h3>
+            <p>Every pair of materials has one of eight outcomes. These are all of them.</p>
+            <ul>
+              <li><b>Nothing</b> &mdash; they ignore each other. Sand resting on stone.</li>
+              <li><b>Floats</b> &mdash; the lighter one rises by density. Oil floating on
+                water, snow drifting on water, mercury sinking through it.</li>
+              <li><b>Ignites</b> (B) &mdash; a flame spreads into fuel. A lit log keeps
+                burning through itself.</li>
+              <li><b>Dissolves</b> (D) &mdash; one eats into the other. Acid eating through
+                metal, water melting salt.</li>
+              <li><b>Melts</b> (M) &mdash; heat turns a solid into a liquid. Lava melting
+                stone, a torch turning ice to water.</li>
+              <li><b>Freezes</b> (F) &mdash; cold sets a liquid solid. Snow falling on
+                water turns it to ice.</li>
+              <li><b>Destroys</b> (X) &mdash; both are used up. Lightning shattering a
+                crystal, fire smothering a cloud, rain snuffing a spark.</li>
+              <li><b>Becomes something new</b> (R) &mdash; the pair turns into a third
+                material. Lava plus water makes steam and obsidian, water plus quicklime
+                makes steam and stone, fire plus limestone leaves quicklime.</li>
+            </ul>
+
+            <h3>Worth knowing</h3>
+            <ul>
+              <li><b>Heat runs out.</b> Lava and molten metal cool into stone and metal, so
+                a pour does a fixed amount of work rather than eating the scene. World
+                lava lakes stay hot.</li>
+              <li><b>Denser things sink.</b> Grains fall through liquids; light solids such
+                as wood and sponge float up through them.</li>
+              <li><b>Gases rise and fade.</b> Steam, cloud and toxic gas climb and
+                dissipate. Steam boiled from water condenses back into water; steam poured
+                from the picker just fades.</li>
+              <li><b>Fire clings to fuel.</b> Flames stay where they are and spread, rather
+                than flying upward like a gas.</li>
+              <li><b>Lightning strikes down</b> from the top of the screen and forks along
+                whatever it hits.</li>
+              <li><b>Weather</b> is off until you switch it on here. It brings occasional
+                rain or snow from a drifting cloud deck and never washes out a scene you
+                built.</li>
+              <li><b>Music</b> is six tracks, shuffled every visit, fading out and pausing
+                two seconds before the next one starts.</li>
+            </ul>
+          </div>
+        </details>
       </div>
 
       <div id="stage">

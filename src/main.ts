@@ -434,8 +434,8 @@ renderWeather();
 
 weatherEl.addEventListener("click", () => {
   weatherOn = !weatherOn;
-  // Switching off leaves any cloud already in the sky to drift and fade, but
-  // restarts the countdown so a quick re-toggle does not dump rain at once.
+  // Switching off empties the sky at once and restarts the countdown, so a
+  // quick re-toggle does not dump rain at once.
   if (!weatherOn) weather = clearWeather(world, weather);
   renderWeather();
 });
@@ -475,6 +475,7 @@ function frame(now: number): void {
   }
 
   renderer.draw(world);
+  renderer.drawSky(weatherOn ? weather : null);
   requestAnimationFrame(frame);
 
 // A key press also leaves the title page, so a desktop or keyboard player is
@@ -527,6 +528,9 @@ declare global {
       musicOrder: () => string[];
       optionsOpen: () => boolean;
       titleUp: () => boolean;
+      weather: () => { kind: string; left: number; deck: number; puffs: number };
+      setWeather: (on: boolean) => void;
+      stepWeather: (n: number) => void;
     };
   }
 }
@@ -538,6 +542,7 @@ window.__particle = {
   step: (n) => {
     for (let i = 0; i < n; i++) stepWorld(world);
     renderer.draw(world);
+    renderer.drawSky(weatherOn ? weather : null);
   },
   paused: () => paused,
   brush: (n) => {
@@ -548,9 +553,26 @@ window.__particle = {
   paintAt: (x, y) => {
     paint(world, x, y, brush, erasing ? null : selected);
     renderer.draw(world);
+    renderer.drawSky(weatherOn ? weather : null);
   },
   music: () => music.status(),
   musicOrder: () => music.order(),
   optionsOpen: () => !optionsEl.hidden,
   titleUp: () => titleUp,
+  weather: () => ({ kind: weather.kind, left: weather.left, deck: weather.deck, puffs: weather.puffs.length }),
+  setWeather: (on) => {
+    weatherOn = on;
+    if (!on) weather = clearWeather(world, weather);
+    renderWeather();
+  },
+  // Advance the sim and the weather together, as the frame loop does, without
+  // waiting on animation frames. Used by automated checks only.
+  stepWeather: (n) => {
+    for (let i = 0; i < n; i++) {
+      stepWorld(world);
+      if (weatherOn) weather = stepWeather(world, weather);
+    }
+    renderer.draw(world);
+    renderer.drawSky(weatherOn ? weather : null);
+  },
 };

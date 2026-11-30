@@ -258,10 +258,18 @@ const RULES: readonly Rule[] = [
   rule("Oil", "Wood", null, "Wood", 0.1),
   rule("Oil", "Gunpowder", "Oil", "Soil", 0.3),
   rule("Oil", "Dry Ice", "Oil", "Steam", 0.2),
-  rule("Mercury", "Gold", "Mercury", null, 0.1),
-  rule("Mercury", "Metal", "Mercury", "Mercury", 0.05),
-  rule("Mercury", "Iron Ore", "Mercury", "Mercury", 0.05),
-  rule("Mercury", "Sulphur", "Mercury", "Mercury", 0.1),
+  // Amalgams: mercury swallows the metal and is left where it was. Naming
+  // Mercury for BOTH cells made the partner turn into a second blob of
+  // mercury, so an amalgam looked like "just mercury" and the pour grew.
+  // Amalgams. Mercury stays; the partner is taken up and its cell empties.
+  // These were probability rolls (0.05-0.1 per contact), and mercury flows
+  // away from a powder within a tick or two, so contact almost never happened
+  // and the pair looked inert. Sulphur in particular is certain now: it is a
+  // powder that floats on the metal and drifts off before a roll can fire.
+  rule("Mercury", "Gold", null, "Mercury", 0.3),
+  rule("Mercury", "Metal", null, "Mercury", 0.15),
+  rule("Mercury", "Iron Ore", null, "Mercury", 0.15),
+  rule("Mercury", "Sulphur", null, "Mercury"),
   rule("Mercury", "Plasma", "Steam", null, 0.5),
   rule("Mercury", "Lightning", null, "Mercury"),
   rule("Mercury", "Dry Ice", "Ice", "Dry Ice", 0.3),
