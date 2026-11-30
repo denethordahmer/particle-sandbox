@@ -15,7 +15,7 @@
 // are on the ground, no more is placed until some of it settles. Everything is
 // driven by the world's own random function, so a seed plus a start time
 // replays the same weather.
-import { getCell, idOf, setCell, type World } from "./sim";
+import { getCell, idOf, setWeatherDrop, type World } from "./sim";
 
 export type WeatherKind = "rain" | "snow";
 
@@ -216,7 +216,7 @@ export function stepWeather(w: World, weather: Weather): Weather {
         const puff = next.puffs[Math.floor(w.random() * next.puffs.length)]!;
         const x = wrapX(Math.round(puff.x + (w.random() - 0.5) * puff.r * 2.2), w.width);
         if (getCell(w, x, y) !== null || !skyIsClear(w, x, y)) continue;
-        setCell(w, x, y, next.kind === "rain" ? "Rain" : "Snow");
+        setWeatherDrop(w, x, y, next.kind === "rain" ? "Rain" : "Snow");
         next.cells++;
       }
     }

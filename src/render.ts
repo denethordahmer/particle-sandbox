@@ -79,7 +79,23 @@ export interface Renderer {
   draw(world: World): void;
   /** Paint the weather's cloud deck over the scene; pass null for a clear sky. */
   drawSky(sky: Sky | null): void;
+  /** Paint the little people over the world. */
+  drawPeople(people: readonly PersonView[]): void;
   readonly palette: Palette;
+}
+
+/** What the renderer needs to paint one person, in world cells. */
+export interface PersonView {
+  readonly x: number;
+  readonly y: number;
+  readonly dir: 1 | -1;
+  readonly walk: number;
+  readonly swim: boolean;
+  /** 1 alive, falling to 0 through the death puff. */
+  readonly alive: number;
+  readonly cause: string | null;
+  /** Tunic colour as a CSS colour. */
+  readonly tunic: string;
 }
 
 /** What the renderer needs to paint the weather's cloud deck. */
@@ -341,5 +357,149 @@ export function createRenderer(canvas: HTMLCanvasElement): Renderer {
     ctx!.restore();
   }
 
-  return { resize, draw, drawSky, palette };
+  // Little people. The sprite is a pixel-art string grid, so the figure can be
+  // edited by eye without touching drawing code, and every pixel is a crisp
+  // block at any size. At 12 x 24 CSS px a person is about 3 cells wide and 6
+  // tall, which leaves room for doorways and furniture at a usable scale.
+  function drawPeople(people: readonly PersonView[]): void {
+    if (people.length === 0) return;
+    const fit = Math.min(cssW / lastW, cssH / lastH);
+    const offsetX = (cssW - lastW * fit) / 2;
+    const offsetY = (cssH - lastH * fit) / 2;
+    const h = PERSON_PX;
+    const w = Math.round((h * SPRITE_W) / SPRITE_H);
+
+    for (const p of people) {
+      const alpha = p.alive;
+      if (alpha <= 0) continue;
+      const cx = offsetX + p.x * fit;
+      const feet = offsetY + p.y * fit + fit;
+
+      ctx!.save();
+      ctx!.globalAlpha = alpha;
+      ctx!.imageSmoothingEnabled = false;
+
+      const unit = h / SPRITE_H;
+      const bx = cx - w / 2;
+      const by = feet - h;
+      const facing = p.dir === 1 ? 1 : -1;
+      // One leg lifts every few ticks so a walking figure reads as walking.
+      const step = p.swim ? 0 : Math.floor(p.walk / 4) % 2;
+      const rows = step === 1 ? SPRITE_B : SPRITE_A;
+      const ink: Record<string, string> = { ...SPRITE_INK, T: p.tunic, D: shade(p.tunic, -22) };
+
+      for (let y = 0; y < SPRITE_H; y++) {
+        const row = rows[y]!;
+        for (let x = 0; x < SPRITE_W; x++) {
+          const ch = row[x]!;
+          if (ch === ".") continue;
+          const col = ink[ch];
+          if (!col) continue;
+          const px = facing === 1 ? x : SPRITE_W - 1 - x;
+          // Snap to whole device pixels. Without this a 12 px sprite spread
+          // over a 3x screen picks up smoothing and the tunic bands.
+          const x0 = Math.round((bx + px * unit) * dprScale) / dprScale;
+          const y0 = Math.round((by + y * unit) * dprScale) / dprScale;
+          const x1 = Math.round((bx + (px + 1) * unit) * dprScale) / dprScale;
+          const y1 = Math.round((by + (y + 1) * unit) * dprScale) / dprScale;
+          ctx!.fillStyle = col;
+          ctx!.fillRect(x0, y0, Math.max(1 / dprScale, x1 - x0), Math.max(1 / dprScale, y1 - y0));
+        }
+      }
+
+      if (p.swim) {
+        ctx!.fillStyle = "rgba(90, 150, 220, 0.55)";
+        ctx!.fillRect(Math.round(bx), Math.round(feet - 5 * unit),
+          Math.round(w), Math.max(1, Math.round(3 * unit)));
+      }
+
+      ctx!.restore();
+    }
+  }
+
+  return { resize, draw, drawSky, drawPeople, palette };
 }
+
+/** Lighten (positive) or darken (negative) a #rrggbb colour by an amount. */
+function shade(hex: string, amount: number): string {
+  const n = parseInt(hex.slice(1), 16);
+  const clamp = (v: number): number => Math.max(0, Math.min(255, v));
+  const r = clamp(((n >> 16) & 255) + amount);
+  const g = clamp(((n >> 8) & 255) + amount);
+  const b = clamp((n & 255) + amount);
+  return `#${((r << 16) | (g << 8) | b).toString(16).padStart(6, "0")}`;
+}
+
+/** On-screen height of a person in CSS px. */
+const PERSON_PX = 24;
+
+// A 12 x 24 person. H hair, S skin, E eye, T tunic, D dark tunic, P satchel,
+// R trousers, B boot. Two frames, A standing, B mid-stride.
+const SPRITE_W = 12;
+const SPRITE_H = 24;
+
+const SPRITE_INK: Readonly<Record<string, string>> = {
+  H: "#4a3529",
+  S: "#e0b48c",
+  s: "#b98a63",
+  E: "#2a1e18",
+  T: "#b8623c",
+  D: "#8e4629",
+  P: "#8a7550",
+  R: "#3f4a5c",
+  B: "#2f2620",
+};
+
+const SPRITE_A: readonly string[] = [
+  "....HHHH....",
+  "...HHHHHH...",
+  "...HSSSSH...",
+  "...HSSESH...",
+  "...HSSSSH...",
+  "....SSSS....",
+  "....ssss....",
+  "...TTTTTT...",
+  "..TTTTTTTT..",
+  "..TTTTTTTT..",
+  "..TTTTTTTT..",
+  "..TTTTTTTT..",
+  "..TTTTTTTT..",
+  "..DTTTTTTD..",
+  "...TTTTTT...",
+  "...PPPPPP...",
+  "...RR..RR...",
+  "...RR..RR...",
+  "...RR..RR...",
+  "...RR..RR...",
+  "...RR..RR...",
+  "...BB..BB...",
+  "...BB..BB...",
+  "............",
+];
+
+const SPRITE_B: readonly string[] = [
+  "....HHHH....",
+  "...HHHHHH...",
+  "...HSSSSH...",
+  "...HSSESH...",
+  "...HSSSSH...",
+  "....SSSS....",
+  "....ssss....",
+  "...TTTTTT...",
+  "..TTTTTTTT..",
+  "..TTTTTTTT..",
+  "..TTTTTTTT..",
+  "..TTTTTTTT..",
+  "..TTTTTTTT..",
+  "..DTTTTTTD..",
+  "...TTTTTT...",
+  "...PPPPPP...",
+  "..RR...RR...",
+  "..RR...RR...",
+  "..RR....RR..",
+  "..RR....RR..",
+  "..BB....BB..",
+  "..BB....BB..",
+  "............",
+  "............",
+];

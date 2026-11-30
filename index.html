@@ -110,25 +110,6 @@
         text-overflow: ellipsis;
       }
 
-      #random {
-        flex: none;
-        min-block-size: 2rem;
-        padding: 0.2rem 0.75rem;
-        font: inherit;
-        font-size: 0.74rem;
-        font-weight: 700;
-        letter-spacing: 0.07em;
-        text-transform: uppercase;
-        color: var(--bg);
-        background: #e0a85a;
-        border: 0;
-        border-radius: 999px;
-        cursor: pointer;
-      }
-
-      #random:active {
-        filter: brightness(0.85);
-      }
 
       #current {
         display: flex;
@@ -484,6 +465,12 @@
         white-space: nowrap;
       }
 
+      /* The word BRUSH is the first thing to give way when the row is tight.
+         The slider and the readout still identify it. */
+      @media (max-width: 430px) {
+        #brushWord { display: none; }
+      }
+
       #brushVal {
         flex: none;
         min-inline-size: 1.6rem;
@@ -579,6 +566,33 @@
 
       .sheet[hidden] {
         display: none;
+      }
+
+      .themeList {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 0.45rem;
+        margin: 0.2rem 0 0.7rem;
+      }
+
+      .themeBtn {
+        min-block-size: 44px;
+        padding: 0.5rem 0.6rem;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--panel-2);
+        color: var(--ink);
+        font: inherit;
+        font-size: 0.82rem;
+        font-weight: 600;
+        text-transform: capitalize;
+        text-align: start;
+        touch-action: manipulation;
+      }
+
+      .themeBtn[aria-selected="true"] {
+        border-color: var(--accent);
+        background: #2a2118;
       }
 
       @keyframes sheetIn {
@@ -749,7 +763,6 @@
     <div id="app">
       <header id="topbar">
         <span id="brand">Particle Sandbox</span>
-        <button id="random" type="button" aria-label="Generate a random world">Random</button>
         <span id="current"><i class="dot"></i><span id="currentName">Sand</span></span>
         <button
           id="optionsBtn"
@@ -788,6 +801,14 @@
               />
             </svg>
           </button>
+        </div>
+
+        <div class="optRow">
+          <span class="optLabel">
+            World
+            <span id="worldAge">Not saved yet</span>
+          </span>
+          <button id="newWorldBtn" class="btn" type="button">New world</button>
         </div>
 
         <div class="optRow">
@@ -890,14 +911,38 @@
         <div id="materials" role="listbox" aria-label="Materials"></div>
         <div id="row2">
           <label id="brushWrap" for="brush">
-            Brush
+            <span id="brushWord">Brush</span>
             <input id="brush" type="range" min="1" max="14" value="4" />
             <span id="brushVal">4</span>
           </label>
+          <button class="btn" id="people" type="button" aria-pressed="false">People</button>
           <button class="btn" id="erase" type="button" aria-pressed="false">Erase</button>
           <button class="btn" id="pause" type="button" aria-pressed="false">Pause</button>
           <button class="btn" id="clear" type="button">Clear</button>
         </div>
+      </div>
+
+      <div id="newWorld" class="sheet" hidden aria-label="New world">
+        <div class="sheetHead">
+          <h2>New world</h2>
+          <button id="newWorldClose" class="iconBtn" type="button" aria-label="Cancel">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor"
+                stroke-width="1.9" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+        <p class="optNote" id="newWorldWarning">
+          This replaces the world you are in. Your people and everything they built
+          will be gone.
+        </p>
+        <div id="themeList" class="themeList" role="listbox" aria-label="World theme"></div>
+        <div class="optRow">
+          <span class="optLabel">Start from</span>
+          <button id="newWorldRandom" class="btn" type="button">Random</button>
+        </div>
+        <p class="optNote">A world keeps going while you are away. Come back to it until
+          you start a new one.</p>
       </div>
 
       <div id="title" role="dialog" aria-modal="true" aria-label="Particle Sandbox">

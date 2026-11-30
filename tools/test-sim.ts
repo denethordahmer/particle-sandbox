@@ -1,8 +1,9 @@
 // Step B tests. Run from the repo root: bun tools/test-sim.ts
 // Exits non-zero on the first failed check. No framework needed.
 import {
-  createWorld, setCell, getCell, paint, stepWorld, countMaterial, clearWorld, idOf,
+  createWorld, setCell, setWeatherDrop, getCell, paint, stepWorld, countMaterial, clearWorld, idOf,
 } from "../src/sim";
+import { addPerson, createPeople, stepPeople } from "../src/people";
 import { MATERIAL_NAMES, reaction, type MaterialName } from "../src/materials";
 import { resolveOutcome } from "../src/outcomes";
 import { generateWorld } from "../src/worlds";
@@ -688,6 +689,132 @@ check("ids round-trip", idOf("Toxic Gas") > 0 && idOf("Molten Metal") > 0);
   // The snowfall itself becomes a little ice; the pool around it must survive.
   check("snow does not freeze a pool solid", countMaterial(w, "Water") >= w0 - 6,
     `water ${w0} -> ${countMaterial(w, "Water")}, ice=${countMaterial(w, "Ice")}`);
+}
+
+// ---- regression: a weather drop soaks away instead of leaving a puddle
+// The owner saw single raindrops sit on the ground for ever. Rain is a liquid
+// and Snow a powder, so neither had a lifetime; a spell left a scatter of
+// permanent one-cell puddles. Drops from the sky now soak into the first
+// surface they land on. Poured Rain and Snow are unchanged.
+{
+  const left: string[] = [];
+  for (const drop of ["Rain", "Snow"] as const) {
+    for (const ground of ["Stone", "Soil", "Sand", "Glass", "Bedrock"] as const) {
+      const w = createWorld(12, 14, 21);
+      for (let x = 0; x < 12; x++) for (let y = 12; y < 14; y++) setCell(w, x, y, ground);
+      for (const x of [4, 6, 8]) setWeatherDrop(w, x, 6, drop);
+      run(w, 400);
+      const n = countMaterial(w, drop);
+      if (n > 0) left.push(`${drop} on ${ground}: ${n}`);
+    }
+  }
+  check("weather drops soak away on landing", left.length === 0, left.join(", "));
+
+  // A poured drop is the player's, so it stays.
+  const poured = createWorld(12, 14, 22);
+  for (let x = 0; x < 12; x++) for (let y = 12; y < 14; y++) setCell(poured, x, y, "Stone");
+  setCell(poured, 6, 6, "Rain");
+  run(poured, 400);
+  check("poured rain is not soaked away", countMaterial(poured, "Rain") === 1,
+    `rain=${countMaterial(poured, "Rain")}`);
+
+  // Rain landing in a pool still joins it rather than vanishing on the surface.
+  const pool = createWorld(20, 20, 23);
+  for (let x = 0; x < 20; x++) setCell(pool, x, 19, "Bedrock");
+  for (let x = 2; x < 18; x++) for (let y = 15; y < 19; y++) setCell(pool, x, y, "Water");
+  for (let k = 0; k < 12; k++) setWeatherDrop(pool, 10, 8, "Rain");
+  run(pool, 200);
+  check("rain landing in a pool is absorbed by it",
+    countMaterial(pool, "Rain") === 0 && countMaterial(pool, "Water") >= 64,
+    `rain=${countMaterial(pool, "Rain")} water=${countMaterial(pool, "Water")}`);
+}
+
+// ---- regression: repainting a cell clears what it used to be
+// origin carries "this cell is world lava" and "this steam was boiled from
+// water". setCell left the old marker in place, so painting Lava onto a cell
+// that once held generated-world lava made it immortal.
+{
+  const w = createWorld(6, 6, 24);
+  const lavaId = idOf("Lava");
+  setCell(w, 5, 0, "Lava");
+  w.origin[5] = lavaId;
+  setCell(w, 5, 0, "Sand");
+  check("repainting clears the old origin", w.origin[5] === 0, `origin=${w.origin[5]}`);
+  setCell(w, 5, 0, "Lava");
+  check("fresh lava is not world lava", w.origin[5] === 0, `origin=${w.origin[5]}`);
+}
+
+// ---- little people: walk, climb, swim, die
+{
+  const flat = (wd = 40, ht = 30) => {
+    const w = createWorld(wd, ht, 5);
+    for (let x = 0; x < wd; x++) setCell(w, x, ht - 1, "Bedrock");
+    return w;
+  };
+  const fate = (w: ReturnType<typeof flat>, p: ReturnType<typeof createPeople>, limit = 600): string => {
+    for (let t = 0; t < limit; t++) {
+      stepPeople(w, p);
+      const q = p.list[0];
+      if (!q) return "died";
+      if (q.cause) return q.cause;
+    }
+    return "survived";
+  };
+
+  const walkWorld = flat();
+  const walker = createPeople();
+  addPerson(walker, 5, 28);
+  run(walkWorld, 0);
+  for (let t = 0; t < 60; t++) stepPeople(walkWorld, walker);
+  check("a person walks along flat ground", walker.list[0]!.x > 6, `x=${walker.list[0]!.x.toFixed(2)}`);
+
+  for (const [hazard, expected] of [["Lava", "lava"], ["Fire", "fire"], ["Acid", "acid"]] as const) {
+    const w = flat();
+    for (let x = 14; x < 20; x++) setCell(w, x, 28, hazard);
+    const p = createPeople();
+    addPerson(p, 10, 28);
+    check(`a person dies in ${hazard}`, fate(w, p) === expected, fate(w, p));
+  }
+
+  const pool = flat();
+  for (let x = 10; x < 24; x++) for (let y = 22; y < 29; y++) setCell(pool, x, y, "Water");
+  const swimmer = createPeople();
+  addPerson(swimmer, 14, 21);
+  let swam = false;
+  for (let t = 0; t < 600; t++) {
+    stepPeople(pool, swimmer);
+    const q = swimmer.list[0];
+    if (!q) break;
+    if (q.swim) swam = true;
+  }
+  check("a person swims in water and survives", swam && swimmer.list[0] !== undefined,
+    `swam=${swam} present=${swimmer.list[0] !== undefined}`);
+
+  const ledge = flat();
+  setCell(ledge, 20, 28, null);
+  setCell(ledge, 20, 27, "Stone");
+  const climber = createPeople();
+  addPerson(climber, 12, 28);
+  for (let t = 0; t < 200; t++) stepPeople(ledge, climber);
+  check("a person steps over a one-cell ledge", climber.list[0]!.x > 21, `x=${climber.list[0]!.x.toFixed(1)}`);
+
+  const wall = flat();
+  for (let y = 25; y < 29; y++) setCell(wall, 20, y, "Stone");
+  const blocked = createPeople();
+  addPerson(blocked, 12, 28);
+  for (let t = 0; t < 200; t++) stepPeople(wall, blocked);
+  check("a person turns back at a tall wall", blocked.list[0]!.x < 20, `x=${blocked.list[0]!.x.toFixed(1)}`);
+
+  const cliff = createWorld(20, 40, 5);
+  for (let x = 0; x < 20; x++) setCell(cliff, x, 39, "Bedrock");
+  const faller = createPeople();
+  addPerson(faller, 10, 2);
+  check("a long fall kills", fate(cliff, faller) === "fall", fate(cliff, createPeople()));
+
+  const step = flat();
+  const stepper = createPeople();
+  addPerson(stepper, 10, 24);
+  check("a short drop is safe", fate(step, stepper) === "survived", fate(step, createPeople()));
 }
 
 console.log(`${passed} passed, ${failed} failed`);

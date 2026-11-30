@@ -11,10 +11,15 @@ import {
   EMPTY,
   type World,
 } from "./sim";
-import { generateWorld } from "./worlds";
-import { createRenderer, worldSizeFor, type Renderer } from "./render";
+import { generateWorld, THEMES, type WorldTheme } from "./worlds";
+import { forgetWorld, loadWorld, saveWorld } from "./save";
+import { createRenderer, worldSizeFor, type PersonView, type Renderer } from "./render";
 import { createMusic, type Music, type MusicStatus } from "./music";
 import { CLEAR, clearWeather, stepWeather, type Weather } from "./weather";
+import {
+  addPerson, clearPeople, createPeople, restorePerson, stepPeople, TUNICS,
+  type People,
+} from "./people";
 
 /** Aim for roughly this many cells across the short edge of the screen. */
 const TARGET_CELLS_ACROSS = 100;
@@ -46,8 +51,8 @@ const materialsEl = document.querySelector<HTMLDivElement>("#materials")!;
 const brushEl = document.querySelector<HTMLInputElement>("#brush")!;
 const brushValEl = document.querySelector<HTMLSpanElement>("#brushVal")!;
 const eraseEl = document.querySelector<HTMLButtonElement>("#erase")!;
+const peopleEl = document.querySelector<HTMLButtonElement>("#people")!;
 const pauseEl = document.querySelector<HTMLButtonElement>("#pause")!;
-const randomEl = document.querySelector<HTMLButtonElement>("#random")!;
 const clearEl = document.querySelector<HTMLButtonElement>("#clear")!;
 const hintEl = document.querySelector<HTMLParagraphElement>("#hint")!;
 const titleEl = document.querySelector<HTMLDivElement>("#title")!;
@@ -78,6 +83,8 @@ let brush = Number(brushEl.value);
 /** Weather is off unless the player turns it on; nothing is placed while off. */
 let weatherOn = false;
 let weather: Weather = CLEAR;
+const people: People = createPeople();
+let placingPeople = false;
 
 let world: World = null as unknown as World;
 let renderer: Renderer;
@@ -109,6 +116,11 @@ function resizeWorld(next: { width: number; height: number }): void {
         nextWorld.cells[di] = id;
         nextWorld.life[di] = prev.life[srcY * prev.width + x]!;
         nextWorld.heat[di] = prev.heat[srcY * prev.width + x]!;
+        // origin must travel with the cell. Without it a generated-world lava
+        // lake lost its stay-hot marker on the first resize (rotating the
+        // phone is enough) and set into stone a few seconds later.
+        nextWorld.origin[di] = prev.origin[srcY * prev.width + x]!;
+        nextWorld.dir[di] = prev.dir[srcY * prev.width + x]!;
       }
     }
     // Keep the seed stream moving so a resize does not replay the same rolls.
@@ -202,10 +214,24 @@ function buildPicker(): void {
   materialsEl.scrollLeft = 0;
 }
 
+function setPlacingPeople(on: boolean): void {
+  placingPeople = on;
+  peopleEl.setAttribute("aria-pressed", on ? "true" : "false");
+  if (on) {
+    erasing = false;
+    eraseEl.setAttribute("aria-pressed", "false");
+    currentNameEl.textContent = "Person";
+  } else {
+    currentNameEl.textContent = erasing ? "Erase" : selected;
+  }
+}
+
 function selectMaterial(name: MaterialName): void {
   selected = name;
   erasing = false;
   eraseEl.setAttribute("aria-pressed", "false");
+  placingPeople = false;
+  peopleEl.setAttribute("aria-pressed", "false");
   currentNameEl.textContent = name;
   currentDotEl.style.background = rgbCss(MATERIALS[name].col);
   for (const chip of materialsEl.querySelectorAll<HTMLButtonElement>(".chip")) {
@@ -250,6 +276,11 @@ function dismissTitle(): void {
   pauseEl.setAttribute("aria-pressed", paused ? "true" : "false");
   lastFrame = performance.now();
   accumulator = 0;
+  // The canvas was laid out while the full-page title screen was covering the
+  // top bar and controls, so the stage was taller than it is now. Re-measure
+  // once the title has gone, or the backing store keeps the old height and
+  // cells are drawn squashed until the next resize.
+  requestAnimationFrame(() => layout());
 }
 
 beginEl.addEventListener("click", dismissTitle);
@@ -258,7 +289,12 @@ beginEl.addEventListener("click", dismissTitle);
 titleEl.addEventListener("pointerdown", dismissTitle);
 
 function stampAt(x: number, y: number): void {
-  paint(world, x, y, brush, erasing ? null : selected);
+  if (placingPeople) {
+    // One person per tap. A drag would otherwise drop a crowd on one spot.
+    if (!lastPoint) addPerson(people, x, y);
+  } else {
+    paint(world, x, y, brush, erasing ? null : selected);
+  }
   if (hintEl && !hintEl.classList.contains("gone")) hintEl.classList.add("gone");
 }
 
@@ -355,27 +391,115 @@ brushEl.addEventListener("input", () => {
   brushValEl.textContent = String(brush);
 });
 
+peopleEl.addEventListener("click", () => setPlacingPeople(!placingPeople));
+
 eraseEl.addEventListener("click", () => {
   erasing = !erasing;
   eraseEl.setAttribute("aria-pressed", erasing ? "true" : "false");
+  if (erasing && placingPeople) setPlacingPeople(false);
 });
 
 pauseEl.addEventListener("click", () => {
   paused = !paused;
+  if (paused) persist();
   pauseEl.textContent = paused ? "Resume" : "Pause";
   pauseEl.setAttribute("aria-pressed", paused ? "true" : "false");
 });
 
-randomEl.addEventListener("click", () => {
-  generateWorld(world, Math.floor(Math.random() * 0x7fffffff));
-  // A fresh world starts with clear skies, so a spell from the old world does
-  // not drop rain onto the new one.
+// ---------------------------------------------------------------- new world
+
+const newWorldEl = document.querySelector<HTMLDivElement>("#newWorld")!;
+const newWorldBtn = document.querySelector<HTMLButtonElement>("#newWorldBtn")!;
+const newWorldClose = document.querySelector<HTMLButtonElement>("#newWorldClose")!;
+const newWorldRandom = document.querySelector<HTMLButtonElement>("#newWorldRandom")!;
+const themeListEl = document.querySelector<HTMLDivElement>("#themeList")!;
+const worldAgeEl = document.querySelector<HTMLSpanElement>("#worldAge")!;
+
+/** Build a fresh world, replacing everything the player had. */
+function startNewWorld(theme?: WorldTheme): void {
+  forgetWorld();
+  const seed = Math.floor(Math.random() * 0x7fffffff);
+  generateWorld(world, seed, theme);
+  clearPeople(people);
   weather = clearWeather(world, weather);
-  hintEl.classList.add("gone");
+  weatherOn = false;
+  renderWeather();
+  hintEl.classList.remove("gone");
+  setNewWorldOpen(false);
+  setOptionsOpen(false);
+  // A new world is worth keeping, so it is saved straight away.
+  persist();
+}
+
+function buildThemeList(): void {
+  const frag = document.createDocumentFragment();
+  for (const theme of THEMES) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "themeBtn";
+    btn.textContent = theme;
+    btn.setAttribute("role", "option");
+    btn.setAttribute("aria-selected", "false");
+    btn.dataset.theme = theme;
+    btn.addEventListener("click", () => {
+      for (const other of themeListEl.querySelectorAll<HTMLElement>(".themeBtn")) {
+        other.setAttribute("aria-selected", "false");
+      }
+      btn.setAttribute("aria-selected", "true");
+      startNewWorld(theme);
+    });
+    frag.append(btn);
+  }
+  themeListEl.append(frag);
+}
+buildThemeList();
+
+function setNewWorldOpen(open: boolean): void {
+  newWorldEl.hidden = !open;
+}
+
+newWorldBtn.addEventListener("click", () => {
+  // One sheet at a time: New World replaces the Options sheet.
+  setOptionsOpen(false);
+  setNewWorldOpen(true);
 });
+newWorldClose.addEventListener("click", () => setNewWorldOpen(false));
+newWorldRandom.addEventListener("click", () => startNewWorld());
+
+// ---------------------------------------------------------------- persistence
+
+let saveTimer: number | null = null;
+
+/** Write the world to storage, coalescing bursts of activity into one write. */
+function persist(): void {
+  if (saveTimer !== null) return;
+  saveTimer = window.setTimeout(() => {
+    saveTimer = null;
+    const ok = saveWorld(world, people.list, weatherOn);
+    worldAgeEl.textContent = ok ? "Saved" : "Not saved";
+  }, 400);
+}
+
+/** The world survives leaving and coming back until a new one is started. */
+function restore(): void {
+  const saved = loadWorld();
+  if (!saved) {
+    worldAgeEl.textContent = "Not saved yet";
+    return;
+  }
+  world = saved.world;
+  for (const p of saved.people) {
+    restorePerson(people, p.x, p.y, p.dir, p.tunic ?? 0);
+  }
+  weatherOn = saved.weather;
+  renderWeather();
+  worldAgeEl.textContent = "Restored";
+}
 
 clearEl.addEventListener("click", () => {
   clearWorld(world);
+  clearPeople(people);
+  persist();
   weather = clearWeather(world, weather);
   hintEl.classList.remove("gone");
 });
@@ -454,6 +578,19 @@ for (const type of ["pointerdown", "keydown"] as const) {
 
 // ---------------------------------------------------------------- loop
 
+function peopleViews(): readonly PersonView[] {
+  return people.list.map((p) => ({
+    x: p.x,
+    y: p.y,
+    dir: p.dir,
+    walk: p.walk,
+    swim: p.swim,
+    alive: p.cause === null ? 1 : Math.max(0, p.dead / 26),
+    cause: p.cause,
+    tunic: TUNICS[p.tunic] ?? TUNICS[0]!,
+  }));
+}
+
 let lastFrame = performance.now();
 let accumulator = 0;
 
@@ -466,6 +603,7 @@ function frame(now: number): void {
     let steps = 0;
     while (accumulator >= TICK_MS && steps < 12) {
       stepWorld(world);
+      stepPeople(world, people);
       if (weatherOn) weather = stepWeather(world, weather);
       accumulator -= TICK_MS;
       steps++;
@@ -476,6 +614,7 @@ function frame(now: number): void {
 
   renderer.draw(world);
   renderer.drawSky(weatherOn ? weather : null);
+  renderer.drawPeople(peopleViews());
   requestAnimationFrame(frame);
 
 // A key press also leaves the title page, so a desktop or keyboard player is
@@ -504,10 +643,21 @@ window.addEventListener("resize", () => {
 });
 
 pausedBeforeTitle = paused;
+
+// The world must survive leaving the page, including a phone killing the tab.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") persist();
+});
+window.addEventListener("pagehide", persist);
+window.addEventListener("beforeunload", persist);
 buildTabs();
 buildPicker();
 layout();
-generateWorld(world, Math.floor(Math.random() * 0x7fffffff), "meadow");
+// Come back to the world that was left, or start a meadow if there is none.
+restore();
+if (world.tick === 1 && world.cells.every((c) => c === 0)) {
+  generateWorld(world, Math.floor(Math.random() * 0x7fffffff), "meadow");
+}
 selectMaterial(selected);
 brushValEl.textContent = String(brush);
 requestAnimationFrame(frame);
@@ -531,6 +681,13 @@ declare global {
       weather: () => { kind: string; left: number; deck: number; puffs: number };
       setWeather: (on: boolean) => void;
       stepWeather: (n: number) => void;
+      addPerson: (x: number, y: number) => void;
+      people: () => { x: number; y: number; swim: boolean; cause: string | null; dead: number }[];
+      stepPeople: (n: number) => void;
+      persist: () => void;
+      restore: () => boolean;
+      newWorld: (theme?: string) => void;
+      savedAt: () => number | null;
     };
   }
 }
@@ -564,6 +721,24 @@ window.__particle = {
     weatherOn = on;
     if (!on) weather = clearWeather(world, weather);
     renderWeather();
+  },
+  addPerson: (x, y) => { addPerson(people, x, y); },
+  persist: () => persist(),
+  restore: () => { restore(); return true; },
+  newWorld: (theme) => startNewWorld(theme as WorldTheme | undefined),
+  savedAt: () => {
+    try {
+      const raw = localStorage.getItem("particle-sandbox/world/v1");
+      return raw ? (JSON.parse(raw) as { savedAt: number }).savedAt : null;
+    } catch {
+      return null;
+    }
+  },
+  people: () => people.list.map((p) => ({ x: p.x, y: p.y, swim: p.swim, cause: p.cause, dead: p.dead })),
+  stepPeople: (n) => {
+    for (let i = 0; i < n; i++) { stepWorld(world); stepPeople(world, people); }
+    renderer.draw(world);
+    renderer.drawPeople(peopleViews());
   },
   // Advance the sim and the weather together, as the frame loop does, without
   // waiting on animation frames. Used by automated checks only.

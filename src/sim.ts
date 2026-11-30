@@ -32,6 +32,16 @@ export function idOf(name: MaterialName): CellId {
 const WATER_ID = idOf("Water");
 const STEAM_ID = idOf("Steam");
 const LAVA_ID = idOf("Lava");
+const RAIN_ID = idOf("Rain");
+const SNOW_ID = idOf("Snow");
+
+/**
+ * Marks a cell as a weather drop rather than something the player poured.
+ * Stored in `origin`, which is a Uint8Array of material ids, so 255 is free.
+ * A weather drop soaks into the ground it lands on instead of leaving a
+ * permanent one-cell puddle; a poured drop behaves like any other material.
+ */
+export const WEATHER_ORIGIN = 255;
 
 export function nameOf(id: CellId): MaterialName | null {
   return id === EMPTY ? null : MATERIAL_NAMES[id - 1] ?? null;
@@ -108,6 +118,12 @@ const GAS_LIFE = 220;
 const ENERGY_LIFE = 90;
 /** Lightning must survive the fall from the top of the screen to the floor. */
 const BOLT_LIFE = 150;
+/**
+ * A weather drop lives this long at most. It soaks into the first solid
+ * surface it lands on, so this is only a backstop for a drop that lands on a
+ * ledge, drifts sideways for ever, or spawns above a very tall world.
+ */
+const DROP_LIFE = 600;
 
 function lifeFor(id: CellId, random: () => number): number {
   if (id === EMPTY) return 0;
@@ -136,6 +152,19 @@ export function setCell(w: World, x: number, y: number, name: MaterialName | nul
   w.cells[i] = id;
   w.life[i] = lifeFor(id, w.random);
   w.heat[i] = heatFor(id);
+  // A new cell carries no history. Without this, a cell that once held a
+  // generated-world lava or a boiled steam kept its marker after being
+  // repainted, and the marker changed how the new material behaved.
+  w.origin[i] = 0;
+}
+
+/** Place a weather drop, which soaks away once it has landed. */
+export function setWeatherDrop(w: World, x: number, y: number, name: MaterialName): void {
+  setCell(w, x, y, name);
+  if (x < 0 || y < 0 || x >= w.width || y >= w.height) return;
+  const i = y * w.width + x;
+  w.origin[i] = WEATHER_ORIGIN;
+  w.life[i] = DROP_LIFE;
 }
 
 export function getCell(w: World, x: number, y: number): MaterialName | null {
@@ -440,6 +469,30 @@ function decay(w: World): void {
     const id = w.cells[i]!;
     if (id === EMPTY) continue;
     const p = PROPS[id - 1]!;
+
+    // A weather drop soaks into the ground it lands on. Rain and Snow are
+    // classed as liquids and powders, so without this a single drop sat on a
+    // stone or soil surface for ever: a spell left a scatter of permanent
+    // one-cell puddles. A drop that lands in water merges into it instead, so
+    // a pool still fills, and a drop painted from the picker is unaffected.
+    if ((id === RAIN_ID || id === SNOW_ID) && w.origin[i] === WEATHER_ORIGIN) {
+      const below = i + w.width;
+      const landed = i + w.width >= w.cells.length || w.cells[below] !== EMPTY;
+      const l = w.life[i]!;
+      if (landed) {
+        w.cells[i] = EMPTY;
+        w.life[i] = 0;
+        w.origin[i] = 0;
+        continue;
+      }
+      if (l <= 1) {
+        w.cells[i] = EMPTY;
+        w.life[i] = 0;
+        w.origin[i] = 0;
+        continue;
+      }
+      w.life[i] = l - 1;
+    }
 
     if (p.state === "gas" || p.state === "energy") {
       const l = w.life[i]!;
