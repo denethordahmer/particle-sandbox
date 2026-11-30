@@ -31,6 +31,7 @@ export function idOf(name: MaterialName): CellId {
 
 const WATER_ID = idOf("Water");
 const STEAM_ID = idOf("Steam");
+const LAVA_ID = idOf("Lava");
 
 export function nameOf(id: CellId): MaterialName | null {
   return id === EMPTY ? null : MATERIAL_NAMES[id - 1] ?? null;
@@ -460,9 +461,13 @@ function decay(w: World): void {
 
     // Hot materials set back into a solid once their heat runs out, so a
     // pour of lava or molten metal cools instead of staying hot forever.
+    // Lava that came from a generated world lake is flagged and stays hot:
+    // a volcanic world should read as lava, not as a stone pit ten seconds in.
     if (p.cool > 0) {
       const h = w.heat[i]!;
-      if (h > 1) {
+      if (w.origin[i] === LAVA_ID) {
+        w.heat[i] = heatFor(id);
+      } else if (h > 1) {
         w.heat[i] = h - 1;
       } else if (p.coolto) {
         w.cells[i] = idOf(p.coolto);

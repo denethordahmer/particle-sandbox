@@ -6,6 +6,7 @@ import {
 import { MATERIAL_NAMES, reaction, type MaterialName } from "../src/materials";
 import { resolveOutcome } from "../src/outcomes";
 import { generateWorld } from "../src/worlds";
+import { CLEAR, clearWeather, stepWeather } from "../src/weather";
 
 let passed = 0;
 let failed = 0;
@@ -422,19 +423,23 @@ check("ids round-trip", idOf("Toxic Gas") > 0 && idOf("Molten Metal") > 0);
 }
 
 // ---- regression: a generated random world is still after it appears
-// One seed per theme (meadow, tundra, canyon, desert). 150 ticks is past the
-// point where any seed moves a single cell: a 400-tick run reports the same
-// zero, and every 50-tick window within it is zero too.
+// One seed per theme. 150 ticks is past the point where any seed moves a
+// single cell: a 400-tick run reports the same zero, and every 50-tick window
+// within it is zero too. Each theme is named explicitly so a new theme cannot
+// slip in untested.
 {
   const moved: string[] = [];
-  for (const seed of [1, 2, 3, 42]) {
+  for (const [theme, seed] of [
+    ["meadow", 1], ["desert", 2], ["tundra", 3], ["canyon", 42],
+    ["volcanic", 7], ["swamp", 11], ["glacial", 13],
+  ] as const) {
     const w = createWorld(100, 159, seed);
-    generateWorld(w, seed);
+    generateWorld(w, seed, theme);
     const before = Uint8Array.from(w.cells);
     for (let t = 0; t < 150; t++) stepWorld(w);
     let changed = 0;
     for (let i = 0; i < before.length; i++) if (before[i] !== w.cells[i]) changed++;
-    if (changed > 0) moved.push(`seed ${seed}: ${changed}`);
+    if (changed > 0) moved.push(`${theme} seed ${seed}: ${changed}`);
   }
   check("random worlds do not collapse on their own", moved.length === 0, moved.join(", "));
 }
@@ -445,6 +450,38 @@ check("ids round-trip", idOf("Toxic Gas") > 0 && idOf("Molten Metal") > 0);
   const theme = generateWorld(w, 42);
   const solid = countMaterial(w, "Stone") + countMaterial(w, "Soil") + countMaterial(w, "Sand");
   check("random world is populated", solid > 3000 && countMaterial(w, "Bedrock") > 90, `${theme}, solid=${solid}`);
+}
+
+// ---- weather: off is inert, on is bounded, and it never fills the sky
+{
+  // Off: no weather call at all, so a generated world stays exactly still.
+  const quiet = createWorld(100, 159, 5);
+  generateWorld(quiet, 5, "meadow");
+  const quietBefore = Uint8Array.from(quiet.cells);
+  for (let t = 0; t < 300; t++) stepWorld(quiet);
+  let quietChanged = 0;
+  for (let i = 0; i < quietBefore.length; i++) if (quietBefore[i] !== quiet.cells[i]) quietChanged++;
+  check("weather off leaves the world untouched", quietChanged === 0, `${quietChanged} cells`);
+
+  // On: weather runs, but the cell budget keeps the sky readable.
+  const wet = createWorld(100, 159, 9);
+  generateWorld(wet, 9, "meadow");
+  let state = CLEAR;
+  let peak = 0;
+  let aboveSky = 0;
+  for (let t = 0; t < 4000; t++) {
+    stepWorld(wet);
+    state = stepWeather(wet, state);
+    const n = countMaterial(wet, "Rain") + countMaterial(wet, "Snow") + countMaterial(wet, "Cloud");
+    if (n > peak) peak = n;
+    for (let x = 0; x < wet.width; x++) if (getCell(wet, x, 0) === "Rain" || getCell(wet, x, 0) === "Snow") aboveSky++;
+  }
+  check("weather stays within its cell budget", peak > 0 && peak <= 400, `peak=${peak}`);
+  check("weather never puts drops above the cloud line", aboveSky === 0, `${aboveSky} cells at y=0`);
+
+  // Switching weather off clears the spell countdown so it cannot dump at once.
+  const paused = clearWeather(wet, { ...state, left: 500 });
+  check("weather off ends the spell", paused.left === 0 && paused.wait > 0, `left=${paused.left} wait=${paused.wait}`);
 }
 
 // ---- regression: a settled pool stops moving entirely (the flicker bug)

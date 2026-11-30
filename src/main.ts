@@ -14,6 +14,7 @@ import {
 import { generateWorld } from "./worlds";
 import { createRenderer, worldSizeFor, type Renderer } from "./render";
 import { createMusic, type Music, type MusicStatus } from "./music";
+import { CLEAR, clearWeather, stepWeather, type Weather } from "./weather";
 
 /** Aim for roughly this many cells across the short edge of the screen. */
 const TARGET_CELLS_ACROSS = 100;
@@ -63,6 +64,8 @@ const volumeValEl = document.querySelector<HTMLSpanElement>("#volumeVal")!;
 const muteEl = document.querySelector<HTMLButtonElement>("#muteBtn")!;
 const trackNameEl = document.querySelector<HTMLSpanElement>("#trackName")!;
 const nextTrackEl = document.querySelector<HTMLButtonElement>("#nextTrack")!;
+const weatherEl = document.querySelector<HTMLButtonElement>("#weatherBtn")!;
+const weatherValEl = document.querySelector<HTMLSpanElement>("#weatherVal")!;
 
 const music: Music = createMusic();
 
@@ -71,6 +74,10 @@ let activeCat: Category = MATERIALS[selected].cat;
 let erasing = false;
 let paused = false;
 let brush = Number(brushEl.value);
+
+/** Weather is off unless the player turns it on; nothing is placed while off. */
+let weatherOn = false;
+let weather: Weather = CLEAR;
 
 let world: World = null as unknown as World;
 let renderer: Renderer;
@@ -361,11 +368,15 @@ pauseEl.addEventListener("click", () => {
 
 randomEl.addEventListener("click", () => {
   generateWorld(world, Math.floor(Math.random() * 0x7fffffff));
+  // A fresh world starts with clear skies, so a spell from the old world does
+  // not drop rain onto the new one.
+  weather = clearWeather(world, weather);
   hintEl.classList.add("gone");
 });
 
 clearEl.addEventListener("click", () => {
   clearWorld(world);
+  weather = clearWeather(world, weather);
   hintEl.classList.remove("gone");
 });
 
@@ -413,6 +424,22 @@ muteEl.addEventListener("click", () => {
   music.toggleMute();
 });
 
+/** Show the weather switch's state in the options sheet. */
+function renderWeather(): void {
+  weatherEl.textContent = weatherOn ? "On" : "Off";
+  weatherEl.setAttribute("aria-pressed", weatherOn ? "true" : "false");
+  weatherValEl.textContent = weatherOn ? "On" : "Off";
+}
+renderWeather();
+
+weatherEl.addEventListener("click", () => {
+  weatherOn = !weatherOn;
+  // Switching off leaves any cloud already in the sky to drift and fade, but
+  // restarts the countdown so a quick re-toggle does not dump rain at once.
+  if (!weatherOn) weather = clearWeather(world, weather);
+  renderWeather();
+});
+
 nextTrackEl.addEventListener("click", () => {
   // Starting counts as "next" the first time, since it picks its own track.
   if (music.status().started) music.next();
@@ -439,6 +466,7 @@ function frame(now: number): void {
     let steps = 0;
     while (accumulator >= TICK_MS && steps < 12) {
       stepWorld(world);
+      if (weatherOn) weather = stepWeather(world, weather);
       accumulator -= TICK_MS;
       steps++;
     }

@@ -12,10 +12,12 @@
 //   - Ore and gravel pockets sit fully enclosed in rock.
 // Everything is driven by the seed, so a seed always gives the same world.
 import type { MaterialName } from "./materials";
-import { clearWorld, makeRandom, setCell, stepWorld, type World } from "./sim";
+import { clearWorld, idOf, makeRandom, setCell, stepWorld, type World } from "./sim";
 
-export type WorldTheme = "meadow" | "desert" | "tundra" | "canyon";
-export const THEMES: readonly WorldTheme[] = ["meadow", "desert", "tundra", "canyon"];
+export type WorldTheme = "meadow" | "desert" | "tundra" | "canyon" | "volcanic" | "swamp" | "glacial";
+export const THEMES: readonly WorldTheme[] = [
+  "meadow", "desert", "tundra", "canyon", "volcanic", "swamp", "glacial",
+];
 
 type Rng = () => number;
 
@@ -27,11 +29,24 @@ interface LiquidKind {
 
 const WATER: LiquidKind = { fill: "Water", lining: "Stone" };
 
+/**
+ * Bare-stone columns either side of a basin's wall. Bigger lakes need a wider
+ * margin so the crust never reaches the water, and the shelf also gives the
+ * lake room to widen without breaking the step-of-one crust rule.
+ */
+const LAKE_SHELF = 4;
+
 const THEME_LIQUIDS: Record<WorldTheme, readonly LiquidKind[]> = {
   meadow: [WATER, WATER, WATER],
   desert: [WATER, { fill: "Oil", lining: "Stone" }, { fill: "Tar", lining: "Stone" }],
   tundra: [WATER, { fill: "Mercury", lining: "Stone" }],
   canyon: [WATER, { fill: "Acid", lining: "Obsidian" }, { fill: "Oil", lining: "Stone" }],
+  // Lava melts Stone, Glass, Clay, Obsidian and Metal, so its basins are cut
+  // into bedrock: the only solid nothing in the board reacts with. Measured: a
+  // bedrock-lined lava pool keeps its exact level and cell count indefinitely.
+  volcanic: [{ fill: "Lava", lining: "Bedrock" }, { fill: "Lava", lining: "Bedrock" }, { fill: "Oil", lining: "Stone" }],
+  swamp: [{ fill: "Tar", lining: "Stone" }, { fill: "Water", lining: "Stone" }, { fill: "Acid", lining: "Obsidian" }],
+  glacial: [{ fill: "Water", lining: "Stone" }, { fill: "Mercury", lining: "Stone" }],
 };
 
 function between(rng: Rng, lo: number, hi: number): number {
@@ -46,8 +61,11 @@ function clamp(v: number, lo: number, hi: number): number {
 function buildHeights(w: World, rng: Rng, theme: WorldTheme): number[] {
   const H = w.height;
   const W = w.width;
-  const base = H * (theme === "canyon" ? 0.58 : 0.66);
-  const amp = H * (theme === "desert" ? 0.07 : theme === "canyon" ? 0.12 : 0.09);
+  const canyon = theme === "canyon";
+  const volcanic = theme === "volcanic";
+  const base = H * (canyon ? 0.58 : volcanic ? 0.6 : theme === "glacial" ? 0.62 : 0.66);
+  const amp =
+    H * (theme === "desert" ? 0.07 : canyon ? 0.12 : volcanic ? 0.13 : theme === "glacial" ? 0.11 : 0.09);
   const p1 = rng() * Math.PI * 2;
   const p2 = rng() * Math.PI * 2;
   const p3 = rng() * Math.PI * 2;
@@ -95,30 +113,33 @@ export function generateWorld(w: World, seed: number, theme?: WorldTheme): World
   // Lakes: flatten a shelf, then carve a basin into it.
   const lakes: Lake[] = [];
   const wantLakes = W > 150 ? between(rng, 2, 3) : between(rng, 1, 2);
-  for (let attempt = 0; attempt < 12 && lakes.length < wantLakes; attempt++) {
-    const hw = between(rng, 6, Math.max(7, Math.min(14, Math.floor(W / 8))));
-    const margin = hw + 7;
+  for (let attempt = 0; attempt < 16 && lakes.length < wantLakes; attempt++) {
+    // Half-width: a lake now spans up to roughly half the screen. The cap
+    // leaves room for the wall, the shelf and a second lake on a wide world.
+    const hwCap = Math.max(11, Math.min(26, Math.floor(W / 3.6)));
+    const hw = between(rng, 10, hwCap);
+    const margin = hw + 8;
     if (W < margin * 2 + 2) continue;
     const x0 = between(rng, margin, W - 1 - margin);
-    if (lakes.some((l) => Math.abs(l.x0 - x0) < l.hw + hw + 14)) continue;
+    if (lakes.some((l) => Math.abs(l.x0 - x0) < l.hw + hw + 18)) continue;
     let level = 0;
-    for (let x = x0 - hw - 3; x <= x0 + hw + 3; x++) level += top[x]!;
-    level = Math.round(level / (hw * 2 + 7));
-    const depth = clamp(between(rng, 4, 9), 4, Math.max(4, floor - level - 6));
+    for (let x = x0 - hw - 4; x <= x0 + hw + 4; x++) level += top[x]!;
+    level = Math.round(level / (hw * 2 + 9));
+    const depth = clamp(between(rng, 6, 15), 6, Math.max(6, floor - level - 7));
     const pool = THEME_LIQUIDS[chosen];
     lakes.push({ x0, hw, level, depth, kind: pool[Math.floor(rng() * pool.length)]! });
-    for (let x = x0 - hw - 3; x <= x0 + hw + 3; x++) top[x] = level;
+    for (let x = x0 - hw - LAKE_SHELF; x <= x0 + hw + LAKE_SHELF; x++) top[x] = level;
   }
   smooth(top);
   for (const l of lakes) {
-    for (let x = l.x0 - l.hw - 3; x <= l.x0 + l.hw + 3; x++) top[x] = l.level;
+    for (let x = l.x0 - l.hw - LAKE_SHELF; x <= l.x0 + l.hw + LAKE_SHELF; x++) top[x] = l.level;
   }
 
   // Columns that must stay bare stone: lake shelves, plus any column whose
   // powder would have an empty diagonal beside it.
   const bare = new Array<boolean>(W).fill(false);
   for (const l of lakes) {
-    for (let x = l.x0 - l.hw - 3; x <= l.x0 + l.hw + 3; x++) bare[x] = true;
+    for (let x = l.x0 - l.hw - LAKE_SHELF; x <= l.x0 + l.hw + LAKE_SHELF; x++) bare[x] = true;
   }
   if (chosen === "canyon") {
     for (let x = 0; x < W; x++) if (rng() < 0.0 || top[x]! < H * 0.5) bare[x] = true;
@@ -131,8 +152,14 @@ export function generateWorld(w: World, seed: number, theme?: WorldTheme): World
   }
 
   const crustMat: MaterialName =
-    chosen === "meadow" ? "Soil" : chosen === "desert" ? "Sand" : chosen === "tundra" ? "Gravel" : "Gravel";
-  const crustDepth = chosen === "desert" ? 5 : 3;
+    chosen === "meadow" || chosen === "swamp"
+      ? "Soil"
+      : chosen === "desert"
+        ? "Sand"
+        : chosen === "glacial"
+          ? "Snow"
+          : "Gravel";
+  const crustDepth = chosen === "desert" ? 5 : chosen === "glacial" ? 4 : 3;
 
   // Rock with strata bands, then the powder crust.
   const bandA = between(rng, 6, 10);
@@ -153,12 +180,14 @@ export function generateWorld(w: World, seed: number, theme?: WorldTheme): World
   }
 
   // Basins.
-  for (const l of lakes) {
-    const wallL = l.x0 - l.hw;
+  for (const l of lakes) {    const wallL = l.x0 - l.hw;
     const wallR = l.x0 + l.hw;
     for (let x = wallL + 1; x <= wallR - 1; x++) {
+      // Wide, flat-bottomed bowl: steep at the rim, almost level in the middle,
+      // so a bigger lake reads as a lake rather than a deep narrow pit.
       const u = (x - l.x0) / l.hw;
-      const bottom = l.level + 2 + Math.round(l.depth * (1 - u * u));
+      const bowl = 1 - Math.pow(Math.abs(u), 1.6);
+      const bottom = l.level + 2 + Math.round(l.depth * bowl);
       for (let y = l.level; y < bottom; y++) setCell(w, x, y, y === l.level ? null : l.kind.fill);
       // Floor and its second row use the lining so acid has nothing to eat.
       setCell(w, x, bottom, l.kind.lining);
@@ -169,18 +198,38 @@ export function generateWorld(w: World, seed: number, theme?: WorldTheme): World
     }
   }
 
+  // A lake of lava is scenery, so mark it as world lava: the sim keeps those
+  // cells hot instead of letting the pool crust over into stone. Poured lava
+  // is unmarked and still cools, which is what the melting rules assume.
+  const lavaId = idOf("Lava");
+  if (lavaId !== 0) {
+    for (const l of lakes) {
+      if (l.kind.fill !== "Lava") continue;
+      for (let x = l.x0 - l.hw; x <= l.x0 + l.hw; x++) {
+        for (let y = 0; y < floor; y++) {
+          const i = y * W + x;
+          if (w.cells[i] === lavaId) w.origin[i] = lavaId;
+        }
+      }
+    }
+  }
+
   // Ore and gravel pockets, fully inside rock.
   const ores: readonly MaterialName[] =
     chosen === "desert"
       ? ["Salt", "Iron Ore", "Gold", "Sulphur"]
-      : ["Coal", "Iron Ore", "Gold", "Sulphur", "Gravel", "Salt"];
+      : chosen === "volcanic"
+        ? ["Iron Ore", "Sulphur", "Coal", "Obsidian", "Gold"]
+        : chosen === "swamp"
+          ? ["Clay", "Coal", "Sulphur", "Iron Ore", "Gravel"]
+          : ["Coal", "Iron Ore", "Gold", "Sulphur", "Gravel", "Salt"];
   const pockets = Math.max(3, Math.floor(W / 14));
   for (let k = 0; k < pockets; k++) {
     const x = between(rng, 4, W - 5);
     const r = between(rng, 1, 3);
     const y = between(rng, top[x]! + crustDepth + 5, floor - 4);
     if (y + r >= floor - 1) continue;
-    if (lakes.some((l) => Math.abs(x - l.x0) <= l.hw + 6)) continue;
+    if (lakes.some((l) => Math.abs(x - l.x0) <= l.hw + LAKE_SHELF + 6)) continue;
     const ore = ores[Math.floor(rng() * ores.length)]!;
     for (let dy = -r; dy <= r; dy++) {
       for (let dx = -r; dx <= r; dx++) {
@@ -213,6 +262,33 @@ export function generateWorld(w: World, seed: number, theme?: WorldTheme): World
     }
     if (chosen === "tundra" && rng() < 0.03) {
       for (let i = 1; i <= 2; i++) setCell(w, x, top[x]! - i, "Ice");
+    }
+    // Volcanic: sulphur vents on the crust and the odd obsidian shard.
+    if (chosen === "volcanic") {
+      if (rng() < 0.06) {
+        setCell(w, x, top[x]! - 1, "Sulphur");
+        if (rng() < 0.4) setCell(w, x, top[x]! - 2, "Sulphur");
+      }
+      if (rng() < 0.03) setCell(w, x, top[x]! - 1, "Obsidian");
+    }
+    // Swamp: dead wood stumps, and the odd toxic pocket venting from the crust.
+    if (chosen === "swamp") {
+      if (x - lastTree >= 9 && rng() < 0.1) {
+        const h = between(rng, 2, 4);
+        for (let i = 1; i <= h; i++) setCell(w, x, top[x]! - i, "Wood");
+        lastTree = x;
+      }
+      if (rng() < 0.05) setCell(w, x, top[x]! - 1, "Toxic Gas");
+    }
+    // Glacial: snow banks and the occasional ice spike.
+    if (chosen === "glacial") {
+      if (rng() < 0.07) {
+        for (let i = 1; i <= between(rng, 1, 3); i++) setCell(w, x, top[x]! - i, "Snow");
+      }
+      if (rng() < 0.03) {
+        const h = between(rng, 2, 4);
+        for (let i = 1; i <= h; i++) setCell(w, x, top[x]! - i, "Ice");
+      }
     }
   }
   // Let loose grains find their resting places before the player sees it,
