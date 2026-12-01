@@ -7,7 +7,7 @@ import { allowedWork } from "../src/behaviour";
 import { getCell } from "../src/sim";
 import { findBridge, bridgeStamp, bridgeCost } from "../src/bridges";
 import { planPath, pathStamp } from "../src/paths";
-import { createWorker, stepWorker, plotLevel } from "../src/work";
+import { createWorker, stepWorker, plotLevel, type BuildOrder } from "../src/work";
 import { STAMP_BY_ID } from "../src/stamps";
 
 let passed = 0;
@@ -300,6 +300,127 @@ function hillside(): ReturnType<typeof createWorld> {
   for (let x = 0; x < 80; x++) for (let y = 30; y < 40; y++) setCell(river, x, y, "Soil");
   for (let x = 34; x < 40; x++) for (let y = 30; y < 40; y++) setCell(river, x, y, "Water");
   check("water is not paved over", planPath(river, 20, 50) === null);
+}
+
+// B1: a two-cell sloping site. The builder must not leave a floating slab,
+// and must reach the end of the order rather than freezing. This is the
+// "floating platform, then everyone stands about" report, seen three times.
+{
+  const w = createWorld(40, 40, 7);
+  for (let x = 0; x < 40; x++) {
+    const top = 30 - Math.round((x / 39) * 2);
+    for (let y = top; y < 40; y++) setCell(w, x, y, y === top ? "Soil" : "Stone");
+  }
+  // Loose stock on the ground beside the plot. It is scenery for this check:
+  // the builder's carry is filled directly so the walk does not dominate.
+  for (let i = 0; i < 8; i++) setCell(w, 1 + i, 29, "Wood");
+  const cabin = STAMP_BY_ID.get("cabin")!;
+  const people = createPeople();
+  addPerson(people, 20, 29);
+  const person = people.list[0]!;
+  person.work = createWorker();
+  person.work.carry.set("Stone", 40);
+  person.work.carry.set("Wood", 40);
+  const order: BuildOrder = { stamp: cabin, x: 8, y: 30 - cabin.h + 1, next: 0, done: false };
+  person.work.order = order;
+  const { stepPeople } = await import("../src/people");
+  for (let t = 0; t < 40000 && !order.done; t++) {
+    stepPeople(w, people);
+    stepWorker(w, person, person.work);
+  }
+  check("B1: a sloping plot finishes its order", order.done === true,
+    `next=${order.next}/${cabin.cells.length} level=${order.level}`);
+  // No solid may hang over three empty cells: that is the floating slab.
+  let floating = 0;
+  for (let y = 4; y < w.height - 4; y++) {
+    for (let x = 1; x < w.width - 1; x++) {
+      if (w.cells[y * w.width + x] === 0) continue;
+      let empty = 0;
+      for (let k = 1; k <= 3; k++) if (w.cells[(y + k) * w.width + x] === 0) empty++;
+      if (empty === 3) floating++;
+    }
+  }
+  check("B1: nothing is left floating over air", floating === 0, `floating=${floating}`);
+}
+
+// B1b: the plot itself must sit on the level line. Levelling to one column
+// left the house half buried on a slope and the rest on a tall block of fill.
+{
+  const w = createWorld(40, 40, 7);
+  for (let x = 0; x < 40; x++) {
+    const top = 30 - Math.round((x / 39) * 2);
+    for (let y = top; y < 40; y++) setCell(w, x, y, y === top ? "Soil" : "Stone");
+  }
+  const cabin = STAMP_BY_ID.get("cabin")!;
+  const people = createPeople();
+  addPerson(people, 20, 29);
+  const person = people.list[0]!;
+  person.work = createWorker();
+  person.work.carry.set("Stone", 200);
+  person.work.carry.set("Wood", 200);
+  const order: BuildOrder = { stamp: cabin, x: 8, y: 30 - cabin.h + 1, next: 0, done: false };
+  person.work.order = order;
+  const { stepPeople } = await import("../src/people");
+  for (let t = 0; t < 4000 && !order.levelDone; t++) {
+    stepPeople(w, people);
+    stepWorker(w, person, person.work);
+  }
+  // A level line must be within the slope of the plot, not at one end of it.
+  const tops: number[] = [];
+  for (let dx = 0; dx < cabin.w; dx++) {
+    let g = -1;
+    for (let y = 0; y < w.height; y++) if (w.cells[y * w.width + order.x + dx]) { g = y; break; }
+    if (g >= 0) tops.push(g);
+  }
+  tops.sort((a, b) => a - b);
+  const spread = tops[tops.length - 1]! - tops[0]!;
+  check("B1: the levelled plot is flat across its footprint", spread === 0,
+    `spread=${spread} level=${order.level}`);
+}
+
+// B1c: a person walled into a pit works a way out instead of shuttling
+// between the two walls for the rest of the session.
+{
+  const w = createWorld(40, 40, 9);
+  for (let x = 0; x < 40; x++) for (let y = 30; y < 40; y++) setCell(w, x, y, "Stone");
+  // Hollow a one-cell-wide slot with a floor, walls on both sides: the person
+  // is shut in and the only way on is up the wall.
+  for (let y = 30; y < 34; y++) setCell(w, 20, y, null);
+  const people = createPeople();
+  addPerson(people, 20, 33);
+  const person = people.list[0]!;
+  person.work = createWorker();
+  person.target = 25;
+  const { stepPeople } = await import("../src/people");
+  for (let t = 0; t < 600; t++) stepPeople(w, people);
+  check("B1: a person shut in a slot climbs out",
+    person.y < 30, `x=${person.x.toFixed(1)} y=${person.y.toFixed(1)}`);
+}
+
+// B2: a builder carries a load, not one block. The pile beside them goes in
+// one trip, so a house is not thousands of single-block walks.
+{
+  const w = createWorld(40, 40, 11);
+  for (let x = 0; x < 40; x++) for (let y = 34; y < 40; y++) setCell(w, x, y, "Stone");
+  // A block of loose stone on the floor, the way a settlement piles spoil.
+  for (let x = 20; x <= 22; x++) for (let y = 30; y <= 31; y++) setCell(w, x, y, "Stone");
+  const people = createPeople();
+  addPerson(people, 24, 33);
+  const person = people.list[0]!;
+  person.work = createWorker();
+  person.work.job = { kind: "build", stampId: "cabin", x: 28, y: 20 };
+  person.work.order = { stamp: STAMP_BY_ID.get("cabin")!, x: 28, y: 20, next: 0, done: false, levelDone: true, level: 34 };
+  // Fill the order list so the builder has walls to raise.
+  person.work.order.sequence = [{ dx: 0, dy: 0, mat: "Stone" }];
+  const { stepPeople } = await import("../src/people");
+  for (let t = 0; t < 400; t++) {
+    stepPeople(w, people);
+    stepWorker(w, person, person.work);
+    if ((person.work.carry.get("Stone") ?? 0) >= 4) break;
+  }
+  check("B2: a gather trip brings back a full load",
+    (person.work.carry.get("Stone") ?? 0) >= 4,
+    `carried=${person.work.carry.get("Stone") ?? 0}`);
 }
 
 console.log(`${passed} passed, ${failed} failed`);

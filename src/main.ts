@@ -937,7 +937,12 @@ declare global {
       stepPeople: (n: number) => void;
       /** Advance people and the colony without redrawing, for long runs. */
       runOnce: (n: number) => void;
-      colonyState: () => { built: number; orders: (string | null)[]; claims: number };
+      colonyState: () => {
+        built: number;
+        orders: (string | null)[];
+        claims: number;
+        progress: ({ id: string; next: number; of: number; levelDone: boolean; climbing: boolean } | null)[];
+      };
       persist: () => void;
       restore: () => boolean;
       newWorld: (theme?: string) => void;
@@ -1045,6 +1050,18 @@ window.__particle = {
     built: Array.from(colony.built.values()).reduce((a, b) => a + b, 0),
     orders: people.list.map((p) => p.work?.order?.stamp.id ?? null),
     claims: colony.claims.length,
+    // Progress per order, so a check can tell "working" from "frozen".
+    progress: people.list.map((p) => {
+      const o = p.work?.order;
+      if (!o) return null;
+      return {
+        id: o.stamp.id,
+        next: o.next,
+        of: o.sequence?.length ?? o.stamp.cells.length,
+        levelDone: o.levelDone === true,
+        climbing: o.climbing === true,
+      };
+    }),
   }),
   // Advance the sim and the weather together, as the frame loop does, without
   // waiting on animation frames. Used by automated checks only.

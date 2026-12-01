@@ -52,6 +52,8 @@ export interface Person {
   /** Position a few ticks ago, for stuck detection. */
   lastX: number;
   stuckFor: number;
+  /** Closest the person has got to their target; reset when it is cleared. */
+  bestGap?: number;
   /** Current visual action for sprite selection. */
   action: PersonAction;
   /** Ticks left on a mining/building swing, so the arm animation plays out. */
@@ -284,6 +286,9 @@ function walkStep(w: World, person: Person): void {
   if (filledAt(w, cx, cy) || filledAt(w, cx, cy - 1)) {
     if (person.target === null) {
       person.dir = person.dir === 1 ? -1 : 1;
+      // Freed: the person is not pushing against anything any more, so the
+      // detour counter must not carry over and fire later at random.
+      person.blocked = 0;
       return;
     }
     person.blocked = (person.blocked ?? 0) + 1;
@@ -291,6 +296,15 @@ function walkStep(w: World, person: Person): void {
       // Detour: try the side with more open space, and drop the target once
       // we have moved clear so the caller re-plans.
       const leftClear = !filledAt(w, cx - 1, cy) && !filledAt(w, cx - 1, cy - 1);
+      const rightClear = !filledAt(w, cx + 1, cy) && !filledAt(w, cx + 1, cy - 1);
+      if (!leftClear && !rightClear) {
+        // Shut in: walls both sides. Step up out of the slot if the head is
+        // clear. Without this a person in a one-cell trench walked between
+        // the two walls for ever.
+        if (!filledAt(w, cx, cy - 1)) person.y = cy - 1;
+        person.blocked = 0;
+        return;
+      }
       person.dir = leftClear ? -1 : 1;
       person.x = nextX;
       person.blocked = 0;
@@ -312,10 +326,25 @@ function walkStep(w: World, person: Person): void {
   }
 
   // Nothing under the next cell: walk off the edge and let gravity take over.
+  // A person standing beside a one-cell slot must not walk straight back down
+  // it: the slot is a hole at foot height with walls on both sides of it.
+  const slotAhead = filledAt(w, cx, cy) && filledAt(w, cx + person.dir, cy)
+    && filledAt(w, cx - person.dir, cy);
+  if (slotAhead && !solidAt(w, cx, cy + 1)) {
+    person.dir = person.dir === 1 ? -1 : 1;
+    return;
+  }
+  // Stepping out of a one-cell slot: the cell ahead is clear but the one above
+  // it is wall. Climb onto the rim instead of dropping back to the bottom.
+  if (!filledAt(w, cx, cy) && filledAt(w, cx, cy - 1) && solidAt(w, cx, cy + 1)) {
+    person.y = cy - 1;
+    person.x = nextX;
+    person.walk += 1;
+    return;
+  }
   person.x = nextX;
   person.walk += 1;
 }
-
 /** True when the person's lower body is inside a liquid they can swim in. */
 function inSwimLiquid(w: World, cx: number, cy: number): boolean {
   // Check the cell at the feet and the few above it. A person who has climbed
@@ -409,6 +438,11 @@ export function stepPeople(w: World, people: People): void {
         person.y = floor === null ? cy : floor - 1;
         person.grounded = true;
         person.fallFrom = person.y;
+        // Stepping out of the hill leaves any climb behind. Holding on kept
+        // the climber branch below from ever walking again, so a builder
+        // stuck inside the slope stood there for the rest of the session.
+        person.climbing = false;
+        if (person.work?.order) person.work.order.climbing = false;
         continue;
       }
     }
@@ -456,30 +490,67 @@ export function stepPeople(w: World, people: People): void {
     }
     person.swim = false;
 
-    // Stuck detection: a person with somewhere to be who has not moved in a
-    // while steps sideways to get free. This catches being wedged inside a
-    // tree trunk, which the wall check cannot see.
+    // In a one-cell slot: walls at foot height on both sides and no target
+    // reached. Step up onto the rim rather than pacing the bottom. This is
+    // the common case of falling into a trench one cell wide, or of a builder
+    // boxed in by its own walls.
+    if (filledAt(w, cx - 1, cy) && filledAt(w, cx + 1, cy) && !filledAt(w, cx, cy - 1)
+      && (person.target === null || Math.abs(person.target - person.x) > 0.6)) {
+      person.y = cy - 1;
+      person.grounded = true;
+      person.fallFrom = person.y;
+      continue;
+    }
+
+    // Stuck detection: a person with somewhere to be who is not getting any
+    // closer steps sideways to get free. Progress, not movement, is the test:
+    // a person shut in a pit walks into one wall, turns, walks into the other,
+    // and never stands still, so a "did they move" check saw them as fine and
+    // left them there for the rest of the session.
     if (person.target !== null) {
-      if (Math.abs(person.x - person.lastX) < 0.15) {
+      const gap = Math.abs(person.target - person.x);
+      if (person.bestGap === undefined || gap < person.bestGap - 0.02) {
+        person.bestGap = gap;
+        person.stuckFor = 0;
+        person.lastX = person.x;
+      } else {
         person.stuckFor++;
         if (person.stuckFor > 45) {
           const open = nearestOpenColumn(w, cx, cy);
-          if (open !== null && open !== cx) {
+          const inSlot = filledAt(w, cx - 1, cy) && filledAt(w, cx + 1, cy);
+          if (open !== null && open !== cx && !inSlot) {
             person.x = open + 0.5;
             const floor = floorBelow(w, open, cy - 1);
             person.y = floor === null ? cy : floor - 1;
           } else {
-            // No open column: climb onto whatever is beside them, which frees
-            // a person wedged against a wall they are building.
-            person.y -= 1;
+            // Shut in: a wall on both sides and no open column anywhere. Lift
+            // the person to the top of the wall beside them, where there is
+            // floor to stand on. Stepping up one cell simply dropped them back
+            // down the slot, so they climbed and fell for ever.
+            let out = false;
+            for (let yy = cy - 1; yy >= cy - 6 && !out; yy--) {
+              for (const sx of [cx - 1, cx + 1]) {
+                if (!solidAt(w, sx, yy + 1)) continue;
+                if (filledAt(w, sx, yy) || filledAt(w, sx, yy - 1)) continue;
+                person.x = sx + 0.5;
+                person.y = yy;
+                out = true;
+                break;
+              }
+            }
+            if (!out && !filledAt(w, cx, cy - 1)) person.y = cy - 1;
           }
           person.stuckFor = 0;
           person.lastX = person.x;
+          // Keep the same best gap: if the rescue did not help, the next 45
+          // ticks try again rather than declaring the person free.
+          person.bestGap = gap;
         }
-      } else {
-        person.stuckFor = 0;
-        person.lastX = person.x;
       }
+    } else {
+      person.bestGap = undefined;
+      person.stuckFor = 0;
+      person.lastX = person.x;
     }
 
     // A climber owns their own body: the work code moves them along a wall.

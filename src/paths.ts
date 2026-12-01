@@ -96,6 +96,10 @@ export function pathStamp(plan: PathPlan): Stamp {
     dy: c.y - plan.y,
     mat: "Cut Stone" as MaterialName,
   }));
+  // Sorted by column. Building the cells out of order paved the far end of a
+  // path over the near end's unpaved ground, which cut the road into pieces
+  // standing a cell above the land.
+  cells.sort((a, b) => a.dx - b.dx);
   return {
     id: "path",
     name: "Path",
